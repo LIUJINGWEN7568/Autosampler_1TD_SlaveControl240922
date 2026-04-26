@@ -1,0 +1,2507 @@
+
+#include "M_File_Flag.h"
+
+
+
+TsLogcM_h_Handle VsLogcM_h_Handle;//逻辑模块句柄
+PC_TimerM_h_Handle ShutdownDeal;//关机处理定时器结构句柄
+TsLogcM_h_UserHandle VsLogcM_h_UserHandle;//用户数据结构句柄
+
+void LogcM_GetMotorPulse(uint8_t LeMoDrvM_u_Dvc);
+
+/*******************************************************************************
+*Name :            LogcM_Init
+*Syntax :          void LogcM_Init(void)
+*Parameters(in) :  无
+*Parameters(out) : 无
+*Return value :    无
+*Description :     逻辑模块初始化
+********************************************************************************/
+void LogcM_Init(void)
+{
+    HAL_Delay(1000);
+
+    ADS_Init();
+
+    /* FlagM 初始化 */
+    FlagM_Init();
+
+
+    //LCD初始化
+    LCD_Init();
+    LCD_Fill(0,0,240,240,DEFAULT_BACK_COLOR);//清屏
+
+
+    memset(&VsLogcM_h_Handle,0,sizeof(VsLogcM_h_Handle));
+
+
+    VsLogcM_h_Handle.e_w_A_pulseDelay = 6.5;//电机下降，每个脉冲的执行时间，毫秒
+
+    VsLogcM_h_Handle.e_dw_MotorRetTimeOut = 1000;//电机反馈超时时长，毫秒
+    VsLogcM_h_Handle.e_dw_MotorRiseTimeOut = 10000;//电机上升(收回)超时时长，毫秒
+
+    VsLogcM_h_Handle.e_u_TimeoutRetransmission = 0;//超时重发，0-不重发，1-重发
+    VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum = 3;//超时重发次数
+
+
+    VsLogcM_h_Handle.e_u_ErrorRetransmission = 0;//错误重发，0-不重发，1-重发
+    VsLogcM_h_Handle.e_u_ErrorRetransmissionNum = 3;//错误重发次数
+
+//C轴电机相关
+    VsLogcM_h_Handle.e_dw_C_Time = 5000;//C轴前移时长,毫秒
+    VsLogcM_h_Handle.e_wd_C_OutTime = 10000;//C轴收回超时时长,毫秒
+
+
+
+    /* 读取用户信息*/
+    {
+        uint32_t ReadDataSize2 = sizeof(VsLogcM_h_UserHandle);
+        uint8_t outdata2[ReadDataSize2];
+
+        TsLogcM_h_UserHandle ttVsLogcM_h_UserHandle;//临时用户数据结构句柄
+        pcM_FlashRead_Bit8(LOGCM_SAVEHANDLE_SAVE_ADDRESS,outdata2,ReadDataSize2);//从Flash读取8位的数据
+        memcpy(&ttVsLogcM_h_UserHandle,outdata2,ReadDataSize2);//把读取的数据放到 VsLogcM_h_UserHandle 中
+
+        if(ttVsLogcM_h_UserHandle.e_u_Flag == 0x45)//从Flash中读取数据，读取成功
+        {
+            memcpy(&VsLogcM_h_UserHandle,outdata2,ReadDataSize2);//把读取的数据放到 VsLogcM_h_UserHandle 中
+
+
+            if(VsLogcM_h_UserHandle.e_u_SaveFlag_A_pulse == 0)
+            {   //没有存储
+                VsLogcM_h_UserHandle.e_dw_A_pulse = 0;
+            }
+        }
+        else
+        {
+            memset(&VsLogcM_h_UserHandle,0,sizeof(VsLogcM_h_UserHandle));
+        }
+    }
+
+
+
+    //空闲中断使能
+    __HAL_UART_ENABLE_IT(Uart3_Huart, UART_IT_IDLE);
+    //启动DMA接收
+    HAL_UART_Receive_DMA(Uart3_Huart, VsLogcM_h_Handle.e_u_EM_RxBuff, sizeof(VsLogcM_h_Handle.e_u_EM_RxBuff));
+
+
+    /*红外空闲中断使能*/
+    __HAL_IRDA_ENABLE_IT(Irda_Huart, IRDA_IT_IDLE);
+    //启动DMA接收
+    HAL_IRDA_Receive_DMA(Irda_Huart, VsLogcM_h_Handle.e_u_Irda_RxBuff, sizeof(VsLogcM_h_Handle.e_u_Irda_RxBuff));
+
+
+    //初始化定时关机
+    ShutdownDeal.func = &LogcM_ShutdownDeal;
+    ShutdownDeal.e_dw_Timing = 1000*60;
+    pc_timer_init(&ShutdownDeal);
+
+
+    BeepM_RuningSetting(2,10,50);
+}
+
+
+
+
+
+
+
+/*******************************************************************************
+*Name :            LogcM_RxData_Deal
+*Syntax :          void LogcM_RxData_Deal(void)
+*Parameters(in) :  无
+*Parameters(out) : 无
+*Return value :    无
+*Description :     接收数据处理
+********************************************************************************/
+
+void LogcM_RxData_Deal(void)
+{
+
+	
+    if(VsLogcM_h_Handle.e_u_EM_RxFlag == 1)//接收到数据
+    {
+        LogcM_EM_Data_Deal(VsLogcM_h_Handle.e_u_EM_RxBuff,VsLogcM_h_Handle.e_wd_EM_RxDtaSize);//接收B电机返回数据处理
+
+        //清空接收的buff
+        memset(VsLogcM_h_Handle.e_u_EM_RxBuff,0,sizeof(VsLogcM_h_Handle.e_u_EM_RxBuff));
+        VsLogcM_h_Handle.e_wd_EM_RxDtaSize =0;//数据长度清零
+        VsLogcM_h_Handle.e_u_EM_RxFlag = 0;//数据接收完成重置
+    }
+
+
+    //接收红外返回数据处理
+    if(VsLogcM_h_Handle.e_u_Irda_RxFlag == 1)//收到数据
+    {
+
+        LogcM_Irda_Data_Deal(VsLogcM_h_Handle.e_u_Irda_RxBuff,VsLogcM_h_Handle.e_wd_Irda_RxDtaSize);
+
+        memset(VsLogcM_h_Handle.e_u_Irda_RxBuff,0,sizeof(VsLogcM_h_Handle.e_u_Irda_RxBuff));
+        VsLogcM_h_Handle.e_u_Irda_RxFlag = 0;//清除接收完成标志
+    }
+
+}
+
+
+
+
+
+
+
+
+
+
+
+
+/*接收电机返回数据处理*/
+void LogcM_EM_Data_Deal(uint8_t* data,uint32_t size)
+{
+    //校验数据成功
+    if(data[size-1] == MoDrvM_EM42_tCHK(data,size-1))
+    {
+        if(VsLogcM_h_Handle.e_u_A_PulseSend == 1 && VsLogcM_h_Handle.e_wd_EM_RxDtaSize == 6)
+        {
+            VsLogcM_h_Handle.e_dw_AgoPulse = (int32_t)VsLogcM_h_Handle.e_u_EM_RxBuff[1]<<24;
+            VsLogcM_h_Handle.e_dw_AgoPulse |= (int32_t)VsLogcM_h_Handle.e_u_EM_RxBuff[2]<<16;
+            VsLogcM_h_Handle.e_dw_AgoPulse |= (int32_t)VsLogcM_h_Handle.e_u_EM_RxBuff[3]<<8;
+            VsLogcM_h_Handle.e_dw_AgoPulse |= (int32_t)VsLogcM_h_Handle.e_u_EM_RxBuff[4];
+            VsLogcM_h_Handle.e_u_A_PulseFlag = 1;//获取到脉冲值
+            VsLogcM_h_Handle.e_u_A_PulseSend = 0;
+        }
+        else if(VsLogcM_h_Handle.e_u_A_PulseSend == 2 && VsLogcM_h_Handle.e_wd_EM_RxDtaSize == 6)
+        {
+            VsLogcM_h_Handle.e_dw_AgoPulse = (int32_t)VsLogcM_h_Handle.e_u_EM_RxBuff[1]<<24;
+            VsLogcM_h_Handle.e_dw_AgoPulse |= (int32_t)VsLogcM_h_Handle.e_u_EM_RxBuff[2]<<16;
+            VsLogcM_h_Handle.e_dw_AgoPulse |= (int32_t)VsLogcM_h_Handle.e_u_EM_RxBuff[3]<<8;
+            VsLogcM_h_Handle.e_dw_AgoPulse |= (int32_t)VsLogcM_h_Handle.e_u_EM_RxBuff[4];
+            VsLogcM_h_Handle.e_u_A_PulseFlag = 1;//获取到脉冲值
+            VsLogcM_h_Handle.e_u_A_PulseSend = 0;
+        }
+        else
+        {
+            if(VsLogcM_h_Handle.e_wd_EM_RxDtaSize == 3)//返回执行状态
+            {
+                VsLogcM_h_Handle.e_u_MotorExecutionStatus = VsLogcM_h_Handle.e_u_EM_RxBuff[1];
+                VsLogcM_h_Handle.e_u_A_RetStatusFlag = 1;//电机有反馈
+            }
+        }
+    }
+}
+
+
+
+
+
+
+
+
+
+cJSON* VpLogcM_cJSON_Root   = NULL;
+cJSON* VpLogcM_cJSON_Command = NULL;
+cJSON* VpLogcM_cJSON_Param = NULL;
+cJSON* VpLogcM_cJSON_Type = NULL;
+
+
+
+/*******************************************************************************
+*Name :            LogcM_Irda_Data_Deal
+*Syntax :          void LogcM_Irda_Data_Deal(void)
+*Parameters(in) :  无
+*Parameters(out) : 无
+*Return value :    无
+*Description :     接收红外返回数据处理
+********************************************************************************/
+void LogcM_Irda_Data_Deal(uint8_t* data,uint32_t size)
+{
+    uint32_t temp_uint32=0;
+    /* 解析整段数据 */
+    VpLogcM_cJSON_Root = cJSON_Parse((char *)data);
+    if(VpLogcM_cJSON_Root != NULL)
+    {
+        //拿到当前对应 命令的键
+        if(strcmp(cJSON_GetObjectItem(VpLogcM_cJSON_Root,"Dvc")->valuestring,"Slave") == 0)
+        {
+            VpLogcM_cJSON_Type  = cJSON_GetObjectItem(VpLogcM_cJSON_Root,"Type");
+            if(strcmp(VpLogcM_cJSON_Type->valuestring,"Cmd") == 0)
+            {
+                VpLogcM_cJSON_Command = cJSON_GetObjectItem(VpLogcM_cJSON_Root,"Command");
+
+                if(strcmp(VpLogcM_cJSON_Command->valuestring,"info") == 0)
+                {   //消息轮询
+                    printf("{\"Dvc\":\"Slave\",\"Res\":\"info\",\"Vol\":%d,\"MRun\":%d,\"Axle_C\":%d,\"Axle_A\":%d,\"Valve1\":%d,\"Valve2\":%d,\"TVol\":%d}",
+                           (uint32_t)(TsUserM_h_Flag.e_du_In_12V_Voltage*10),VsLogcM_h_Handle.e_u_RunStatus,
+                           VsLogcM_h_Handle.e_u_C_Status,VsLogcM_h_Handle.e_u_A_UPStatus,VsLogcM_h_Handle.e_u_Valve1Status,
+                           VsLogcM_h_Handle.e_u_Valve2Status,ADC_Data.Valtage);
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"Restart") == 0)
+                {   //复位设备
+                    printf("{\"Dvc\":\"Slave\",\"Res\":\"Restart\",\"State\":\"OK\"}");
+                    HAL_NVIC_SystemReset();//复位
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"Close") == 0)
+                {   //关机指令
+                    printf("{\"Dvc\":\"Slave\",\"Res\":\"Close\",\"State\":\"OK\"}");
+                    pc_timer_start(&ShutdownDeal);//关机计时开始
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"Back") == 0)
+                {   //C轴收回
+                    if(LogcM_SetMotor_C_Action(2))
+                    {
+                        printf("{\"Dvc\":\"Slave\",\"Res\":\"Back\",\"State\":\"OK\"}");
+                    }
+                    else
+                    {
+                        printf("{\"Dvc\":\"Slave\",\"Res\":\"Back\",\"State\":\"ERR\"}");
+                    }
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"Extend") == 0)
+                {   //C轴伸出
+                    if(LogcM_SetMotor_C_Action(1))
+                    {
+                        printf("{\"Dvc\":\"Slave\",\"Res\":\"Extend\",\"State\":\"OK\"}");
+                    }
+                    else
+                    {
+                        printf("{\"Dvc\":\"Slave\",\"Res\":\"Extend\",\"State\":\"ERR\"}");
+                    }
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"Down") == 0)
+                {   //A轴下压
+                    if(LogcM_SetMotorActionExecution(1))
+                    {
+                        printf("{\"Dvc\":\"Slave\",\"Res\":\"Down\",\"State\":\"OK\"}");
+                    }
+                    else
+                    {
+                        printf("{\"Dvc\":\"Slave\",\"Res\":\"Down\",\"State\":\"ERR\"}");
+                    }
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"Up") == 0)
+                {   //A轴抬起
+                    if(LogcM_SetMotorActionExecution(2))
+                    {
+                        printf("{\"Dvc\":\"Slave\",\"Res\":\"Up\",\"State\":\"OK\"}");
+                    }
+                    else
+                    {
+                        printf("{\"Dvc\":\"Slave\",\"Res\":\"Up\",\"State\":\"ERR\"}");
+                    }
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"Yin") == 0)
+                {   //阴极室排液阀操作
+                    temp_uint32 = cJSON_GetObjectItem(VpLogcM_cJSON_Root,"Value")->valueint;
+                    if(LogcM_ValveControl(temp_uint32,1))
+                    {
+                        printf("{\"Dvc\":\"Slave\",\"Res\":\"Yin\",\"State\":\"OK\"}");
+                    }
+                    else
+                    {
+                        printf("{\"Dvc\":\"Slave\",\"Res\":\"Yin\",\"State\":\"ERR\"}");
+                    }
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"Yang") == 0)
+                {   //阳极室排液阀操作
+                    temp_uint32 = cJSON_GetObjectItem(VpLogcM_cJSON_Root,"Value")->valueint;
+                    if(LogcM_ValveControl(temp_uint32,2))
+                    {
+                        printf("{\"Dvc\":\"Slave\",\"Res\":\"Yang\",\"State\":\"OK\"}");
+                    }
+                    else
+                    {
+                        printf("{\"Dvc\":\"Slave\",\"Res\":\"Yang\",\"State\":\"ERR\"}");
+                    }
+                }
+
+            }
+
+        }
+        //拿到当前对应 命令的键
+        else if(strcmp(cJSON_GetObjectItem(VpLogcM_cJSON_Root,"Dvc")->valuestring,"SI") == 0)
+        {
+
+            VpLogcM_cJSON_Type  = cJSON_GetObjectItem(VpLogcM_cJSON_Root,"Type");
+
+            //标定模式
+            if(strcmp(VpLogcM_cJSON_Type->valuestring,"Calibration") == 0)/*------------------------------------------------------------------------------------------------------------------------------*/
+            {
+                VsLogcM_h_Handle.e_u_CalibrationFlag = 1;
+
+                VpLogcM_cJSON_Command = cJSON_GetObjectItem(VpLogcM_cJSON_Root,"Command");
+
+                if(strcmp(VpLogcM_cJSON_Command->valuestring,"AUp") == 0)
+                {   //{"Dvc":"SI","Type":"Calibration","Command":"AUp",“Value”:200}A轴上/下移动
+                    //标定时电机移动的脉冲值
+                    VsLogcM_h_Handle.e_dw_A_pulse = cJSON_GetObjectItem(VpLogcM_cJSON_Root,"Value")->valueint;
+
+                    //功能：A轴上/下移动
+                    LogcM_SetMotorActionExecution(3);
+
+                    //命令，电机方向
+                    VsLogcM_h_Handle.e_u_cmd = LogcM_EM42_A_RISE;
+//                    printf("{\"Dvc\":\"SI\",\"Res\":\"AUp\",\"State\":\"OK\"}");
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"ADown") == 0)
+                {   //{"Dvc":"SI","Type":"Calibration","Command":"ADown",“Value”:200}
+                    //标定时电机移动的脉冲值
+                    VsLogcM_h_Handle.e_dw_A_pulse = cJSON_GetObjectItem(VpLogcM_cJSON_Root,"Value")->valueint;
+
+                    //功能：A轴上/下移动
+                    LogcM_SetMotorActionExecution(3);
+
+                    //命令，电机方向
+                    VsLogcM_h_Handle.e_u_cmd = LogcM_EM42_A_DECLINE;
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"OkPointA") == 0)
+                {   //{"Dvc":"SI","Type":"Calibration","Command":"OkPointA","Piont":1}
+
+                    //功能：A轴上定点
+                    VsLogcM_h_UserHandle.e_u_SaveFlag_A_pulse = 1;
+                    VsLogcM_h_UserHandle.e_dw_A_pulse = VsLogcM_h_Handle.e_dw_RecordPulse;
+                    if(LogcM_dw_Save_UserData_Direct() == 0)//保存标定值成功
+                    {
+                        printf("{\"Dvc\":\"SI\",\"Res\":\"OkPointA\",\"State\":\"OK\"}");
+                    }
+                    else
+                    {
+                        printf("{\"Dvc\":\"SI\",\"Res\":\"OkPointA\",\"State\":\"ERR\"}");
+                    }
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"AZero") == 0)
+                {   //{"Dvc":"SI","Type":"Calibration","Command":"AZero"}
+                    //功能：A轴回原点
+                    LogcM_SetMotorActionExecution(2);
+                    printf("{\"Dvc\":\"SI\",\"Res\":\"AZero\",\"State\":\"OK\"}");
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"CZero") == 0)
+                {   //{"Dvc":"SI","Type":"Calibration","Command":"CZero"}
+                    //功能：C轴回原点
+                    if(LogcM_SetMotor_C_Action(2))
+                    {
+                        printf("{\"Dvc\":\"SI\",\"Res\":\"CZero\",\"State\":\"OK\"}");
+                    }
+                    else
+                    {
+                        printf("{\"Dvc\":\"SI\",\"Res\":\"CZero\",\"State\":\"ERR\"}");
+                    }
+                }
+                else if(strcmp(VpLogcM_cJSON_Command->valuestring,"Time") == 0)
+                {   //{"Dvc":"SI","Type":"Calibration","Command":"Time","Value":"20:20:20"}
+                    int time[3];
+                    sscanf( cJSON_GetObjectItem(VpLogcM_cJSON_Root,"Value")->valuestring,"%d:%d:%d", &time[0],&time[1],&time[2]);//字符串按格式转换成数组
+                    Nowtime.Hours = time[0];
+                    Nowtime.Minutes = time[1];
+                    Nowtime.Seconds = time[2];
+                    HAL_RTC_SetTime(&hrtc,&Nowtime,RTC_FORMAT_BIN);
+                    HAL_RTC_SetDate(&hrtc, &Nowdate, RTC_FORMAT_BIN);
+
+                    HAL_RTC_GetTime(&hrtc,&Nowtime,RTC_FORMAT_BIN);
+                    HAL_RTC_GetDate(&hrtc, &Nowdate, RTC_FORMAT_BIN);
+                    printf("{\"Dvc\":\"SI\",\"Res\":\"Time\",\"State\":\"OK\"}");
+                }//{"Dvc":"SI","Res":"Time","State":"OK"}
+            }
+        }
+        //清理缓存数据
+        cJSON_Delete(VpLogcM_cJSON_Root);
+    }
+}
+/*
+"""Dvc"":""Slave""              设备：单通道进样 SI为缩写
+""Res"":""info""                反馈：消息
+
+""Vol"": 123                  当前供电电压( 默认*10 不带小数点)
+""MRun"":1                   电机运行标志  1：表示电机转动  0表示停止
+""Axle_C"":1                  C轴电机位置   0:   表示未知位置 1：伸出位置  2：缩回位置
+""Axle_A"":1                  A轴电机位置   0:   表示未知位置 1：上升位置  2：下压位置
+""Valve1"":1                  阴极排液阀     0：表示闭合      1表示开阀
+""Valve2"":1                  阳极排液阀     0：表示闭合      1表示开阀
+""TVol"":""128534834""   进样电池电压读取( 默认*10 ^6   uV不带小数点) "
+
+*/
+
+/*串口中断回调----------------------------------------------------------------------------------------------------------*/
+
+
+/*******************************************************************************
+*Name :            LogcM_IrdaRxITCallback
+*Syntax :          void LogcM_IrdaRxITCallback(void)
+*Parameters(in) :  无
+*Parameters(out) : 无
+*Return value :    无
+*Description :     红外接收中断回调函数
+********************************************************************************/
+
+void LogcM_IrdaRxITCallback(void)
+{
+
+    if(__HAL_UART_GET_FLAG(Irda_Huart,UART_FLAG_IDLE)!= RESET)//如果接受到了一帧数据
+    {
+        __HAL_UART_CLEAR_IDLEFLAG(Irda_Huart);//清除标志位
+
+        HAL_IRDA_DMAStop(Irda_Huart);
+
+        VsLogcM_h_Handle.e_wd_Irda_RxDtaSize = sizeof(VsLogcM_h_Handle.e_u_Irda_RxBuff) - hdma_usart1_rx.Instance->CNDTR;//得到接收的数据长度
+
+        VsLogcM_h_Handle.e_u_Irda_RxFlag = 1;//数据接收完毕
+
+        HAL_IRDA_Receive_DMA(Irda_Huart,VsLogcM_h_Handle.e_u_Irda_RxBuff,sizeof(VsLogcM_h_Handle.e_u_Irda_RxBuff));// 启动DMA接收
+    }
+
+
+
+    if(__HAL_IRDA_GET_FLAG(Irda_Huart,IRDA_FLAG_FE)!= RESET)//帧错误
+    {
+        __HAL_IRDA_CLEAR_FEFLAG(Irda_Huart);//清除标志位
+    }
+
+    if(__HAL_IRDA_GET_FLAG(Irda_Huart,IRDA_FLAG_ORE)!= RESET)//超限错误
+    {
+        __HAL_IRDA_CLEAR_OREFLAG(Irda_Huart);//清除标志位
+    }
+
+    if(__HAL_IRDA_GET_FLAG(Irda_Huart,IRDA_FLAG_NE)!= RESET)//噪声错误
+    {
+        __HAL_IRDA_CLEAR_NEFLAG(Irda_Huart);//清除标志位
+    }
+}
+
+
+
+
+
+
+/*******************************************************************************
+*Name :            LogcM_EMxITCallback
+*Syntax :          void LogcM_EMxITCallback(void)
+*Parameters(in) :  无
+*Parameters(out) : 无
+*Return value :    无
+*Description :     电机接收中断回调函数
+********************************************************************************/
+
+void LogcM_EMRxITCallback(void)
+{
+    if(__HAL_UART_GET_FLAG(Uart3_Huart,UART_FLAG_IDLE)!= RESET)//如果接受到了一帧数据
+    {
+        __HAL_UART_CLEAR_IDLEFLAG(Uart3_Huart);//清除标志位
+
+        HAL_UART_DMAStop(Uart3_Huart); //停止DMA
+
+        VsLogcM_h_Handle.e_u_EM_RxFlag = 1;//数据接收完毕
+
+        VsLogcM_h_Handle.e_wd_EM_RxDtaSize = sizeof(VsLogcM_h_Handle.e_u_EM_RxBuff) - hdma_usart2_rx.Instance->CNDTR;//得到接收的数据长度
+
+        HAL_UART_Receive_DMA(Uart3_Huart,VsLogcM_h_Handle.e_u_EM_RxBuff,sizeof(VsLogcM_h_Handle.e_u_EM_RxBuff));// 启动DMA接收
+    }
+
+
+
+
+    if(__HAL_UART_GET_FLAG(Uart3_Huart,UART_FLAG_FE)!= RESET)//帧错误
+    {
+        __HAL_UART_CLEAR_FEFLAG(Uart3_Huart);//清除标志位
+
+    }
+
+    if(__HAL_UART_GET_FLAG(Uart3_Huart,UART_FLAG_ORE)!= RESET)//超限错误
+    {
+        __HAL_UART_CLEAR_OREFLAG(Uart3_Huart);//清除标志位
+
+    }
+
+    if(__HAL_UART_GET_FLAG(Uart3_Huart,UART_FLAG_NE)!= RESET)//噪声错误
+    {
+        __HAL_UART_CLEAR_NEFLAG(Uart3_Huart);//清除标志位
+    }
+
+
+}
+
+
+//得到所有状态
+void LogcM_GetAllStates(void)
+{
+    VsLogcM_h_Handle.e_u_State_CH1 = HAL_GPIO_ReadPin(CH1_GPIO_Port,CH1_Pin);
+	
+	//电池插入状态
+	VsLogcM_h_Handle.e_u_IsBattery = HAL_GPIO_ReadPin(CH2_GPIO_Port,CH2_Pin)? 0:1;
+
+		
+//            HAL_GPIO_ReadPin(PUMP_1_GPIO_Port,PUMP_1_Pin);
+//            HAL_GPIO_ReadPin(VALVE_1_GPIO_Port,VALVE_1_Pin);
+		
+		
+	
+	
+    if(HAL_GPIO_ReadPin(CH4_GPIO_Port,CH4_Pin) == 0)
+    {
+        //C轴电机收回状态
+        VsLogcM_h_Handle.e_u_C_Status = 2;
+    }
+
+    if(HAL_GPIO_ReadPin(CH3_GPIO_Port,CH3_Pin) == 0)
+    {
+        //A轴电机收回状态
+        VsLogcM_h_Handle.e_u_A_Status = 2;
+    }
+    switch(VsLogcM_h_Handle.e_u_A_Status)
+    {
+    case 0:
+        VsLogcM_h_Handle.e_u_A_UPStatus = 0;
+        break;
+    case 1:
+        VsLogcM_h_Handle.e_u_A_UPStatus = 2;
+        break;
+    case 2:
+        VsLogcM_h_Handle.e_u_A_UPStatus = 1;
+        break;
+    }
+
+    //电机运行状态
+    if(VsLogcM_h_Handle.e_u_A_Action == 0 && VsLogcM_h_Handle.e_u_C_Action == 0)
+    {
+        VsLogcM_h_Handle.e_u_RunStatus = 0;
+    }
+    else
+    {
+        VsLogcM_h_Handle.e_u_RunStatus = 1;
+    }
+		
+		
+		
+		
+}
+
+
+
+
+char VaDisplayM_s_VideoMemory[64];//显示缓存
+/*******************************************************************************
+*Name :            LogcM_Display_Deal
+*Syntax :          void LogcM_Display_Deal(void)
+*Parameters(in) :  无
+*Parameters(out) : 无
+*Return value :    无
+*Description :     显示处理
+********************************************************************************/
+void LogcM_Display_Deal(void)
+{
+}
+
+
+
+
+/*******************************************************************************
+*Name :            DisplayM_MainUI
+*Syntax :          void DisplayM_MainUI(uint8_t LeDisplayM_u_IsD)
+*Parameters(in) :
+*                  LeDisplayM_u_IsD:是否需要刷新标签，1刷新，0不刷新
+*Parameters(out) : 无
+*Return value :    无
+*Description :     显示主界面
+********************************************************************************/
+void DisplayM_MainUI(uint8_t LeDisplayM_u_IsD)
+{
+    const uint8_t Symbol = ' ';//占位符
+    int offset_y=0;
+
+
+#if (1)
+#define FONT 24  //字号
+#define CH_FONT_W 24					//中文字符宽度
+#define EN_FONT_W 12					//英文字符宽度
+#define POINT_X(a,b)  (a * b)	//计算X坐标，a字符宽度，b从第几列开始
+#define POINT_Y(a,b)  (a * b)	//计算Y坐标
+#define OFFSET_VALUE 7	//英文值偏移
+#define OFFSET_CH 4			//中文值偏移
+#define OFFSET_UNIT 17	//单位偏移
+
+    if(LeDisplayM_u_IsD)//需要刷新标签
+    {
+        offset_y = 0;
+        LCD_ShowChinese(POINT_X(CH_FONT_W,0),FONT*offset_y,(uint8_t *)"电压",OTHER_LABEL_FONT_COLOR,OTHER_LABEL_BACK_COLOR,FONT,0);//显示板子电压标签
+        LCD_ShowString(POINT_X(EN_FONT_W,19),FONT*offset_y,(uint8_t *)"V",OTHER_LABEL_FONT_COLOR,OTHER_LABEL_BACK_COLOR,FONT,0);//显示板子电压单位标签
+
+        offset_y++;
+        LCD_ShowChinese(POINT_X(CH_FONT_W,0),FONT*offset_y,(uint8_t *)"电流",OTHER_LABEL_FONT_COLOR,OTHER_LABEL_BACK_COLOR,FONT,0);//显示板子温度标签
+        LCD_ShowChinese24x24(POINT_X(EN_FONT_W,18),FONT*offset_y,(uint8_t*)"mA",OTHER_LABEL_FONT_COLOR,OTHER_LABEL_BACK_COLOR,FONT,0);//显示温度单位标签
+
+        offset_y++;
+        LCD_ShowChinese(POINT_X(CH_FONT_W,0),FONT*offset_y,(uint8_t *)"电压",OTHER_LABEL_FONT_COLOR,OTHER_LABEL_BACK_COLOR,FONT,0);//显示采样速率标签
+        LCD_ShowString(POINT_X(EN_FONT_W,19),FONT*offset_y,(uint8_t *)"V",OTHER_LABEL_FONT_COLOR,OTHER_LABEL_BACK_COLOR,FONT,0);//显示板子电压单位标签
+
+        offset_y++;
+        LCD_ShowChinese(POINT_X(CH_FONT_W,0),FONT*offset_y,(uint8_t *)"类型",OTHER_LABEL_FONT_COLOR,OTHER_LABEL_BACK_COLOR,FONT,0);//显示滤波类型标签
+
+        offset_y++;
+        LCD_ShowChinese(POINT_X(CH_FONT_W,0),FONT*offset_y,(uint8_t *)"波特率",OTHER_LABEL_FONT_COLOR,OTHER_LABEL_BACK_COLOR,FONT,0);//显示波特率标签
+
+        offset_y++;
+        LCD_ShowString(POINT_X(CH_FONT_W,0),FONT*offset_y,(uint8_t *)"PGA",OTHER_LABEL_FONT_COLOR,OTHER_LABEL_BACK_COLOR,FONT,0);//显示PGA增益标签
+
+        offset_y++;
+        LCD_ShowString(POINT_X(CH_FONT_W,0),FONT*offset_y,(uint8_t *)"Time",OTHER_LABEL_FONT_COLOR,OTHER_LABEL_BACK_COLOR,FONT,0);//显示时间标签
+    }
+
+    /*-------------*/
+
+    //显示板子电压值
+    offset_y = 0;
+    sprintf(VaDisplayM_s_VideoMemory,"%.1f ",TsUserM_h_Flag.e_du_In_12V_Voltage);//转化成字符串
+    SetStringPlaceholder(VaDisplayM_s_VideoMemory,Symbol,3,1,0);//插入占位符
+    LCD_ShowString(132,FONT*offset_y,(uint8_t *)VaDisplayM_s_VideoMemory,OTHER_VALUE_COLOR,OTHER_VALUE_BACK_COLOR,FONT,0);
+
+    //显示板子电流
+    offset_y++;
+    sprintf(VaDisplayM_s_VideoMemory,"%.1f ",TsUserM_h_Flag.e_du_IN_Current);//转化成字符串
+    SetStringPlaceholder(VaDisplayM_s_VideoMemory,Symbol,3,1,0);//插入占位符
+    LCD_ShowString(132,FONT*offset_y,(uint8_t *)VaDisplayM_s_VideoMemory,OTHER_VALUE_COLOR,OTHER_VALUE_BACK_COLOR,FONT,0);
+
+
+    //显示电池电压
+    offset_y++;
+    sprintf(VaDisplayM_s_VideoMemory,"%d",ADC_Data.Valtage);//转化成字符串
+    LCD_ShowString(132,FONT*offset_y,(uint8_t *)VaDisplayM_s_VideoMemory,OTHER_VALUE_COLOR,OTHER_VALUE_BACK_COLOR,FONT,0);
+
+
+    //显示滤波类型值
+    offset_y++;
+
+
+    //显示波特率值
+    offset_y++;
+
+    //显示PGA增益
+    offset_y++;
+
+    //显示时间值
+    offset_y++;
+    sprintf(VaDisplayM_s_VideoMemory,"%02d:%02d:%02d",Nowtime.Hours,Nowtime.Minutes,Nowtime.Seconds);
+    LCD_ShowString(132,FONT*offset_y,(uint8_t *)VaDisplayM_s_VideoMemory,OTHER_VALUE_COLOR,OTHER_VALUE_BACK_COLOR,FONT,0);
+
+#endif
+
+}
+
+
+
+
+/*******************************************************************************
+*Name :            MoDrvM_sdw_EM42_SendData
+*Syntax :          int32_t MoDrvM_sdw_EM42_SendData(uint8_t *LpMoDrvM_u_TxData, uint16_t LeMoDrvM_w_TxSize)
+*Parameters(in) :
+*                  LpMoDrvM_u_TxData:要发送的数据
+*                  LeMoDrvM_w_TxSize:要发送的数据长度
+*Parameters(out) : 无
+*Return value :    状态
+*Description :     向42步进电机发送数据
+********************************************************************************/
+int32_t MoDrvM_sdw_EM42_SendData(uint8_t *LpMoDrvM_u_TxData, uint16_t LeMoDrvM_w_TxSize)
+{
+    return HAL_UART_Transmit(Uart3_Huart,LpMoDrvM_u_TxData,LeMoDrvM_w_TxSize,20);
+}
+
+
+/*******************************************************************************
+*Name :            MoDrvM_sdw_EM42_Rece
+*Syntax :          int32_t MoDrvM_sdw_EM42_Rece(uint8_t *LpMoDrvM_u_RxBuff, uint16_t LeMoDrvM_w_RxSize)
+*Parameters(in) :
+*                  LpMoDrvM_u_RxBuff:接收数据存放的空间
+*                  LeMoDrvM_w_RxSize:要接收数据的长度
+*Parameters(out) : 无
+*Return value :    状态
+*Description :     接收42电机返回的数据
+********************************************************************************/
+int32_t MoDrvM_sdw_EM42_Rece(uint8_t *LpMoDrvM_u_RxBuff, uint16_t LeMoDrvM_w_RxSize)
+{
+
+    return HAL_UART_Receive(Uart3_Huart,LpMoDrvM_u_RxBuff,LeMoDrvM_w_RxSize,20);
+}
+
+
+
+
+
+/*******************************************************************************
+*Name :            LogcM_ValveControl
+*Syntax :          uint8_t LogcM_ValveControl(uint8_t Control,uint8_t valve)
+*Parameters(in) :
+*                  Control:0-注射、1-停止
+*                  valve:1-阀1泵1、2-阀2泵2
+*Parameters(out) : 无
+*Return value :    1-成功、0失败
+*Description :     注液阀控制
+********************************************************************************/
+uint8_t LogcM_ValveControl(uint8_t Control,uint8_t valve)
+{
+    uint8_t ret=0;
+    if(valve == 1)//阀1泵1
+    {
+        if(Control == 0)//打开
+        {
+						VsLogcM_h_Handle.e_u_Valve1Status = 1;
+            HAL_GPIO_WritePin(PUMP_1_GPIO_Port,PUMP_1_Pin,GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(VALVE_1_GPIO_Port,VALVE_1_Pin,GPIO_PIN_RESET);
+        }
+        else//停止
+        {
+						VsLogcM_h_Handle.e_u_Valve1Status = 0;
+            HAL_GPIO_WritePin(PUMP_1_GPIO_Port,PUMP_1_Pin,GPIO_PIN_SET);
+            HAL_GPIO_WritePin(VALVE_1_GPIO_Port,VALVE_1_Pin,GPIO_PIN_SET);
+        }
+        ret = 1;
+    }
+    else if(valve == 2)//阀2泵2
+    {
+        if(Control == 0)//打开
+        {
+					VsLogcM_h_Handle.e_u_Valve2Status = 1;
+            HAL_GPIO_WritePin(PUMP_2_GPIO_Port,PUMP_2_Pin,GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(VALVE_2_GPIO_Port,VALVE_2_Pin,GPIO_PIN_RESET);
+        }
+        else//停止
+        {
+					VsLogcM_h_Handle.e_u_Valve2Status = 0;
+            HAL_GPIO_WritePin(PUMP_2_GPIO_Port,PUMP_2_Pin,GPIO_PIN_SET);
+            HAL_GPIO_WritePin(VALVE_2_GPIO_Port,VALVE_2_Pin,GPIO_PIN_SET);
+        }
+        ret = 1;
+    }
+    return ret;
+}
+
+
+/*******************************************************************************
+*Name :            LogcM_ON_OFFControl
+*Syntax :          void LogcM_ON_OFFControl(uint8_t Control)
+*Parameters(in) :
+*                  Control:：0-关机、1-开机
+*Parameters(out) : 无
+*Return value :    无
+*Description :     开关机控制
+********************************************************************************/
+void LogcM_ON_OFFControl(uint8_t Control)
+{
+    if(Control == 0)
+    {
+        HAL_GPIO_WritePin(ON_OFF_GPIO_Port,ON_OFF_Pin,GPIO_PIN_RESET);
+    }
+    else if(Control == 1)
+    {
+        HAL_GPIO_WritePin(ON_OFF_GPIO_Port,ON_OFF_Pin,GPIO_PIN_SET);
+    }
+}
+
+
+//关机处理
+void LogcM_ShutdownDeal(void)
+{
+    LogcM_ON_OFFControl(0);
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+//设置下降计时，A轴电机下降时的计时，计时完就是下降动作执行完成
+void LogcM_DescendingTiming(uint32_t time)
+{
+    VsLogcM_h_Handle.DescendingTiming = time;
+}
+
+
+//计时运行，A轴下降计时，放在1ms定时器回调里
+void LogcM_DescendingTimingRun(void)
+{
+    if(VsLogcM_h_Handle.DescendingTiming > 0)
+    {
+        VsLogcM_h_Handle.DescendingTiming--;
+    }
+}
+
+
+
+//获取脉冲
+//E1 33 14
+void LogcM_GetMotorPulse(uint8_t LeMoDrvM_u_Dvc)
+{
+    uint8_t cmd[3];                                                    //42电机指令组合数组
+    cmd[0] = LeMoDrvM_u_Dvc;                                    //组合设备号
+    cmd[1] = 0x33;                                                     //固定命令停止
+
+    cmd[2] = MoDrvM_EM42_tCHK(cmd,sizeof(cmd)-1);       //计算校验位
+
+    MoDrvM_sdw_EM42_SendData(cmd,sizeof(cmd));
+
+
+}
+//设置电机状态，
+//电机状态为0时才能设置，否则
+//返回 0错误,1正确
+//A轴动作，0-空闲、1降下、2收回、3精准控制、4一直转、5停止
+uint8_t LogcM_SetMotorActionExecution(uint8_t Action)
+{
+    if(VsLogcM_h_Handle.e_u_A_Action == 0)
+    {
+
+        VsLogcM_h_Handle.e_u_A_Action = Action;
+        return 1;
+    }
+    return 0;
+}
+
+/*******************************************************************************
+*Name :            LogcM_Motor_A_Down
+*Syntax :          uint8_t LogcM_Motor_A_Down(void)
+*Parameters(in) :
+*Parameters(out) : 无
+*Return value :    0-正常、1完成、2错误
+*Description :     电机A 下降
+********************************************************************************/
+uint8_t LogcM_Motor_A_Down(void)
+{
+    static uint8_t Step=0;
+    static uint32_t oldTmie=0;
+    uint8_t ret=0;
+    switch(Step)
+    {
+    case 0://发送指令获取脉冲值，进入下一步
+        if(VsLogcM_h_Handle.e_u_A_Status == 2)//状态收收回时
+        {
+            VsLogcM_h_Handle.e_u_A_PulseSend = 1;//设置为获取下降前的脉冲标志
+            VsLogcM_h_Handle.e_u_A_PulseFlag = 0;//重置脉冲获取标志
+            LogcM_GetMotorPulse(LogcM_Dvc_A);//获取脉冲值
+            Step = 1;
+            oldTmie = HAL_GetTick();
+        }
+        else
+        {
+            ret=2;
+            Step = 0;
+        }
+        break;
+    case 1://获取到脉冲值，进入下一步
+        if(VsLogcM_h_Handle.e_u_A_PulseFlag == 1)//已返回脉冲值
+        {
+            VsLogcM_h_Handle.e_u_A_PulseFlag = 0;
+            Step = 2;
+            VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+        }
+        else//没有返回脉冲值
+        {
+            //获取脉冲超时
+            if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+            {
+                if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+                {
+                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+                    {
+                        Step = 0;
+                        ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+//                            printf("获取脉冲超时");
+                        ret=2;
+                        Step = 0;
+                        VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+                    }
+                }
+                else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+                {
+//                        printf("获取脉冲超时");
+                    ret=2;
+                    Step = 0;
+                }
+            }
+        }
+        break;
+    case 2://执行电机下降，进入下一步
+        MoDrvM_EM42_Control_Accurate(LogcM_EM42_A_DECLINE,VsLogcM_h_UserHandle.e_dw_A_pulse,LogcM_Dvc_A,LogcM_EM_Sp);
+        //设置电机下降计时
+        LogcM_DescendingTiming(VsLogcM_h_Handle.e_w_A_pulseDelay * VsLogcM_h_UserHandle.e_dw_A_pulse);
+        oldTmie = HAL_GetTick();
+        Step = 3;
+        break;
+    case 3://判断电机执行下降是否成功，进入下一步
+        if(VsLogcM_h_Handle.e_u_A_RetStatusFlag == 1)//电机有反馈状态
+        {
+            VsLogcM_h_Handle.e_u_A_RetStatusFlag = 0;//重置返回状态标志
+
+            if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 1)//执行成功
+            {
+                VsLogcM_h_Handle.e_u_A_Status = 0;//重置状态
+                VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+                VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+                Step = 4;
+            }
+            else if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 0)//执行失败
+            {
+                if(VsLogcM_h_Handle.e_u_ErrorRetransmission == 1)//错误重发
+                {
+                    if(VsLogcM_h_Handle.e_u_ErrorRetransmissionCount < VsLogcM_h_Handle.e_u_ErrorRetransmissionNum)
+                    {
+                        Step = 2;//回到第零步
+                        ++VsLogcM_h_Handle.e_u_ErrorRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+                        Step = 0;
+                        ret=2;
+                        VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+//                            printf("执行错误");
+                    }
+                }
+                else
+                {
+                    Step = 0;
+                    ret=2;
+//                        printf("执行错误");
+                }
+            }
+        }
+        else
+        {
+            //发送执行下降指令超时
+            if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+            {
+                if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+                {
+                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+                    {
+                        Step = 2;
+                        ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+//                            printf("执行超时");
+                        Step = 0;
+                        ret=2;
+                        VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+                    }
+                }
+                else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+                {
+//                        printf("执行超时");
+                    Step = 0;
+                    ret=2;
+                }
+            }
+        }
+        break;
+    case 4://判断是否下降完成，发送指令获取脉冲
+        if(VsLogcM_h_Handle.DescendingTiming == 0)//下降计时完成
+        {
+            VsLogcM_h_Handle.e_u_A_PulseFlag = 0;
+            VsLogcM_h_Handle.e_u_A_PulseSend = 2;//设置为获取下降后的脉冲标志
+            LogcM_GetMotorPulse(LogcM_Dvc_A);
+            oldTmie = HAL_GetTick();
+            Step = 5;
+        }
+        break;
+    case 5://判断运行脉冲是否和发送脉冲相等
+        if(VsLogcM_h_Handle.e_u_A_PulseFlag == 1)//获取到脉冲值
+        {
+            //执行后的脉冲值减去执行前的脉冲值
+            int32_t temp_pulse = VsLogcM_h_Handle.e_dw_AfterPulse - VsLogcM_h_Handle.e_dw_AgoPulse;
+
+            if(VsLogcM_h_UserHandle.e_dw_A_pulse == labs(temp_pulse))
+            {   //表示下降动作执行完成
+                VsLogcM_h_Handle.e_u_A_Status = 1;
+                ret=1;
+            }
+            else
+            {
+                ret=2;
+//                    VsLogcM_h_Handle.e_u_A_Status = 0;//执行错误
+            }
+            VsLogcM_h_Handle.e_u_A_PulseFlag = 0;
+            VsLogcM_h_Handle.e_u_A_PulseSend = 0;
+            Step = 0;
+            VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+        }
+        else
+        {
+            //判断获取脉冲超时
+            if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)//获取脉冲超时
+            {
+                if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+                {
+                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+                    {
+                        Step = 4;
+                        ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+//                            printf("获取脉冲超时");
+                        ret=2;
+                        Step = 0;
+                        VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+                    }
+                }
+                else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+                {
+//                        printf("获取脉冲超时");
+                    ret=2;
+                    Step = 0;
+                }
+            }
+        }
+        break;
+    }
+    return ret;
+}
+
+
+
+/*******************************************************************************
+*Name :            LogcM_Motor_A_Up
+*Syntax :          uint8_t LogcM_Motor_A_Up(void)
+*Parameters(in) :
+*Parameters(out) : 无
+*Return value :    0-正常、1完成、2错误
+*Description :     电机A 收回
+********************************************************************************/
+uint8_t LogcM_Motor_A_Up(void)
+{
+    static uint8_t Step=0;
+    static uint32_t oldTmie=0;
+    uint8_t ret=0;
+    switch(Step)
+    {
+    case 0:
+        if(VsLogcM_h_Handle.e_u_A_Status != 2)
+        {
+            MoDrvM_EM42_Control_SpFR(LogcM_EM42_A_RISE,LogcM_Dvc_A,LogcM_EM_Sp);
+            Step = 1;
+            oldTmie = HAL_GetTick();//记录指令执行开始时间
+        }
+        else
+        {
+//                printf("已经收回");
+            ret=1;
+            Step = 0;
+        }
+        break;
+    case 1://判断指令是否执行成功
+        if(VsLogcM_h_Handle.e_u_A_RetStatusFlag == 1)//电机有反馈状态
+        {
+            VsLogcM_h_Handle.e_u_A_RetStatusFlag = 0;//重置返回状态标志
+
+            if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 1)//执行成功
+            {
+                oldTmie = HAL_GetTick();//记录收回开始时间
+                VsLogcM_h_Handle.e_u_A_Status = 0;//重置状态
+                Step = 2;
+            }
+            else if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 0)//执行失败
+            {
+                if(VsLogcM_h_Handle.e_u_ErrorRetransmission == 1)//错误重发
+                {
+                    if(VsLogcM_h_Handle.e_u_ErrorRetransmissionCount < VsLogcM_h_Handle.e_u_ErrorRetransmissionNum)
+                    {
+                        Step = 0;//回到第零步
+                        ++VsLogcM_h_Handle.e_u_ErrorRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+                        ret=2;
+                        Step = 0;
+                        VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+//                            printf("执行收回错误");
+                    }
+                }
+                else
+                {
+                    Step = 0;
+                    ret=2;
+//                        printf("执行收回错误");
+                }
+            }
+        }
+        else
+        {
+            //执行指令超时
+            if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+            {
+                if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+                {
+                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+                    {
+                        Step = 0;
+                        ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+//                            printf("执行电机收回指令，反馈超时");
+                        Step = 0;
+                        ret=2;
+                        VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+                    }
+                }
+                else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+                {
+//                        printf("执行电机收回指令，反馈超时");
+                    Step = 0;
+                    ret=2;
+                }
+            }
+        }
+        break;
+    case 2://判断是否收回
+        if(VsLogcM_h_Handle.e_u_A_Status == 2)//已收回
+        {
+            MoDrvM_EM42_Control_Stop(LogcM_Dvc_A);//停止电机
+            Step = 3;
+            oldTmie = HAL_GetTick();
+        }
+        else//没有收回
+        {
+            //收回超时
+            if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRiseTimeOut)
+            {
+                MoDrvM_EM42_Control_Stop(LogcM_Dvc_A);//停止电机
+                Step = 3;
+                oldTmie = HAL_GetTick();
+            }
+        }
+        break;
+    case 3://执行电机停止
+        if(VsLogcM_h_Handle.e_u_A_RetStatusFlag == 1)//电机有反馈状态
+        {
+            VsLogcM_h_Handle.e_u_A_RetStatusFlag = 0;//重置反馈状态标志
+
+            if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 1)//执行成功
+            {
+                Step = 0;
+                ret=1;
+                VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+                VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+                //记录移动的脉冲数
+                VsLogcM_h_Handle.e_dw_RecordPulse = 0;
+//                    printf("电机收回完成");
+            }
+            else if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 0)//执行失败
+            {
+                if(VsLogcM_h_Handle.e_u_ErrorRetransmission == 1)//错误重发
+                {
+                    if(VsLogcM_h_Handle.e_u_ErrorRetransmissionCount < VsLogcM_h_Handle.e_u_ErrorRetransmissionNum)
+                    {
+                        Step = 2;
+                        ++VsLogcM_h_Handle.e_u_ErrorRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+                        Step = 0;
+                        ret=2;
+                        VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+//                            printf("执行停止错误");
+                    }
+                }
+                else
+                {
+                    Step = 0;
+                    ret=2;
+//                        printf("执行停止错误");
+                }
+            }
+        }
+        else//电机没有反馈
+        {
+            //执行指令超时
+            if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+            {
+                if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+                {
+                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+                    {
+                        Step = 2;
+                        ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+//                            printf("执行电机停止超时");
+                        Step = 0;
+                        ret=2;
+                        VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+                    }
+                }
+                else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+                {
+//                        printf("执行电机停止超时");
+                    Step = 0;
+                    ret=2;
+                }
+            }
+        }
+        break;
+    }
+    return ret;
+}
+
+
+
+/*******************************************************************************
+*Name :            LogcM_Motor_A_ControlAccurate
+*Syntax :          uint8_t LogcM_Motor_A_ControlAccurate(void)
+*Parameters(in) :
+*Parameters(out) : 无
+*Return value :    0-正常、1完成、2错误
+*Description :     电机A 精准控制
+********************************************************************************/
+uint8_t LogcM_Motor_A_ControlAccurate(void)
+{
+    static uint8_t Step=0;
+    static uint32_t oldTmie=0;
+    uint8_t ret=0;
+    switch(Step)
+    {
+    case 0:
+        MoDrvM_EM42_Control_Accurate(VsLogcM_h_Handle.e_u_cmd,VsLogcM_h_Handle.e_dw_A_pulse,LogcM_Dvc_A,LogcM_EM_Sp);
+        Step = 1;
+        break;
+    case 1:
+        if(VsLogcM_h_Handle.e_u_A_RetStatusFlag == 1)//电机有反馈状态
+        {
+            VsLogcM_h_Handle.e_u_A_RetStatusFlag = 0;//重置反馈状态标志
+
+            if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 1)//执行成功
+            {
+                Step = 0;
+                ret=1;
+                VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+                VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+                if(VsLogcM_h_Handle.e_u_cmd == 1)
+                {
+                    //记录移动的脉冲数
+                    VsLogcM_h_Handle.e_dw_RecordPulse -= VsLogcM_h_Handle.e_dw_A_pulse;
+                }
+                else if(VsLogcM_h_Handle.e_u_cmd == 2)
+                {
+                    //记录移动的脉冲数
+                    VsLogcM_h_Handle.e_dw_RecordPulse += VsLogcM_h_Handle.e_dw_A_pulse;
+                }
+//                    printf("命令执行成功");
+            }
+            else if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 0)//执行失败
+            {
+                if(VsLogcM_h_Handle.e_u_ErrorRetransmission == 1)//错误重发
+                {
+                    if(VsLogcM_h_Handle.e_u_ErrorRetransmissionCount < VsLogcM_h_Handle.e_u_ErrorRetransmissionNum)
+                    {
+                        Step = 0;
+                        ++VsLogcM_h_Handle.e_u_ErrorRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+                        Step = 0;
+                        ret=2;
+                        VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+//                            printf("命令执行错误");
+                    }
+                }
+                else
+                {
+                    Step = 0;
+                    ret=2;
+//                        printf("命令执行错误");
+                }
+            }
+        }
+        else//电机没有反馈
+        {
+            //执行指令超时
+            if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+            {
+                if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+                {
+                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+                    {
+                        Step = 2;
+                        ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+//                            printf("执行命令超时");
+                        Step = 0;
+                        ret=2;
+                        VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+                    }
+                }
+                else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+                {
+//                        printf("执行命令超时");
+                    Step = 0;
+                    ret=2;
+                }
+            }
+        }
+        break;
+
+    }
+    return ret;
+}
+
+
+/*******************************************************************************
+*Name :            LogcM_Motor_A_turn
+*Syntax :          uint8_t LogcM_Motor_A_turn(void)
+*Parameters(in) :
+*Parameters(out) : 无
+*Return value :    0-正常、1完成、2错误
+*Description :     电机A 转动
+********************************************************************************/
+uint8_t LogcM_Motor_A_turn(void)
+{
+    static uint8_t Step=0;
+    static uint32_t oldTmie=0;
+    uint8_t ret=0;
+    switch(Step)
+    {
+    case 0:
+        MoDrvM_EM42_Control_SpFR(VsLogcM_h_Handle.e_u_cmd,LogcM_Dvc_A,LogcM_EM_Sp);
+        Step = 1;
+        break;
+    case 1:
+        if(VsLogcM_h_Handle.e_u_A_RetStatusFlag == 1)//电机有反馈状态
+        {
+            VsLogcM_h_Handle.e_u_A_RetStatusFlag = 0;//重置反馈状态标志
+
+            if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 1)//执行成功
+            {
+                Step = 0;
+                ret=1;
+                VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+                VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                    printf("命令执行成功");
+            }
+            else if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 0)//执行失败
+            {
+                if(VsLogcM_h_Handle.e_u_ErrorRetransmission == 1)//错误重发
+                {
+                    if(VsLogcM_h_Handle.e_u_ErrorRetransmissionCount < VsLogcM_h_Handle.e_u_ErrorRetransmissionNum)
+                    {
+                        Step = 0;
+                        ++VsLogcM_h_Handle.e_u_ErrorRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+                        Step = 0;
+                        ret=2;
+                        VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+//                            printf("命令执行错误");
+                    }
+                }
+                else
+                {
+                    Step = 0;
+                    ret=2;
+//                        printf("命令执行错误");
+                }
+            }
+        }
+        else//电机没有反馈
+        {
+            //执行指令超时
+            if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+            {
+                if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+                {
+                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+                    {
+                        Step = 2;
+                        ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+//                            printf("执行命令超时");
+                        Step = 0;
+                        ret=2;
+                        VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+                    }
+                }
+                else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+                {
+//                        printf("执行命令超时");
+                    Step = 0;
+                    ret=2;
+                }
+            }
+        }
+        break;
+
+    }
+    return ret;
+}
+
+
+
+/*******************************************************************************
+*Name :            LogcM_Motor_A_Stop
+*Syntax :          uint8_t LogcM_Motor_A_Stop(void)
+*Parameters(in) :
+*Parameters(out) : 无
+*Return value :    0-正常、1完成、2错误
+*Description :     电机A 停止
+********************************************************************************/
+uint8_t LogcM_Motor_A_Stop(void)
+{
+    static uint8_t Step=0;
+    static uint32_t oldTmie=0;
+    uint8_t ret=0;
+    switch(Step)
+    {
+    case 0:
+        MoDrvM_EM42_Control_Stop(LogcM_Dvc_A);
+        Step = 1;
+        break;
+    case 1:
+        if(VsLogcM_h_Handle.e_u_A_RetStatusFlag == 1)//电机有反馈状态
+        {
+            VsLogcM_h_Handle.e_u_A_RetStatusFlag = 0;//重置反馈状态标志
+
+            if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 1)//执行成功
+            {
+                Step = 0;
+                ret=1;
+                VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+                VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                    printf("命令执行成功");
+            }
+            else if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 0)//执行失败
+            {
+                if(VsLogcM_h_Handle.e_u_ErrorRetransmission == 1)//错误重发
+                {
+                    if(VsLogcM_h_Handle.e_u_ErrorRetransmissionCount < VsLogcM_h_Handle.e_u_ErrorRetransmissionNum)
+                    {
+                        Step = 0;
+                        ++VsLogcM_h_Handle.e_u_ErrorRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+                        Step = 0;
+                        ret=2;
+                        VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+//                            printf("命令执行错误");
+                    }
+                }
+                else
+                {
+                    Step = 0;
+                    ret=2;
+//                        printf("命令执行错误");
+                }
+            }
+        }
+        else//电机没有反馈
+        {
+            //执行指令超时
+            if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+            {
+                if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+                {
+                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+                    {
+                        Step = 2;
+                        ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+                    }
+                    else//重发次数用完
+                    {
+//                            printf("执行命令超时");
+                        Step = 0;
+                        ret=2;
+                        VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+                    }
+                }
+                else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+                {
+//                        printf("执行命令超时");
+                    Step = 0;
+                    ret=2;
+                }
+            }
+        }
+        break;
+    }
+    return ret;
+}
+
+//28电机动作执行
+void LogcM_MotorActionExecution(void)
+{
+    uint8_t ret=0;
+    if(VsLogcM_h_Handle.e_u_A_Action == 0)//空闲
+    {
+        return ;
+    }
+    else if(VsLogcM_h_Handle.e_u_A_Action == 1)//下降
+    {
+        ret = LogcM_Motor_A_Down();
+        switch(ret)
+        {
+        case 0:
+            break;
+        case 1:
+            printf("{\"Dvc\":\"Slave\",\"Res\":\"Down\",\"Run\":\"OK\"}");
+            VsLogcM_h_Handle.e_u_A_Action = 0;
+            break;
+        case 2:
+            printf("{\"Dvc\":\"Slave\",\"Res\":\"Down\",\"Run\":\"ERR\"}");
+            VsLogcM_h_Handle.e_u_A_Action = 0;
+            break;
+        }
+    }
+    else if(VsLogcM_h_Handle.e_u_A_Action == 2)//动作为收回
+    {
+        ret = LogcM_Motor_A_Up();
+        switch(ret)
+        {
+        case 0:
+            break;
+        case 1:
+            if(VsLogcM_h_Handle.e_u_CalibrationFlag == 1)
+            {
+                VsLogcM_h_Handle.e_u_CalibrationFlag = 0;
+            }
+            else
+            {
+                printf("{\"Dvc\":\"Slave\",\"Res\":\"Up\",\"Run\":\"OK\"}");
+            }
+            VsLogcM_h_Handle.e_u_A_Action = 0;
+            break;
+        case 2:
+            if(VsLogcM_h_Handle.e_u_CalibrationFlag == 1)
+            {
+                VsLogcM_h_Handle.e_u_CalibrationFlag = 0;
+            }
+            else
+            {
+                printf("{\"Dvc\":\"Slave\",\"Res\":\"Up\",\"Run\":\"ERR\"}");
+            }
+            VsLogcM_h_Handle.e_u_A_Action = 0;
+            break;
+        }
+    }
+    else if(VsLogcM_h_Handle.e_u_A_Action == 3)//精准控制
+    {
+        ret = LogcM_Motor_A_ControlAccurate();
+        switch(ret)
+        {
+        case 0:
+            break;
+        case 1:
+            VsLogcM_h_Handle.e_u_A_Action = 0;
+            if(VsLogcM_h_Handle.e_u_CalibrationFlag == 1)
+            {
+                VsLogcM_h_Handle.e_u_CalibrationFlag = 0;
+                if(VsLogcM_h_Handle.e_u_cmd == LogcM_EM42_A_DECLINE)
+                {
+                    printf("{\"Dvc\":\"SI\",\"Res\":\"ADown\",\"State\":\"OK\"}");
+                }
+                else if(VsLogcM_h_Handle.e_u_cmd == LogcM_EM42_A_RISE)
+                {
+                    printf("{\"Dvc\":\"SI\",\"Res\":\"AUp\",\"State\":\"OK\"}");
+                }
+            }
+            else
+            {
+
+            }
+
+            break;
+        case 2:
+            VsLogcM_h_Handle.e_u_A_Action = 0;
+            if(VsLogcM_h_Handle.e_u_CalibrationFlag == 1)
+            {
+                VsLogcM_h_Handle.e_u_CalibrationFlag = 0;
+                if(VsLogcM_h_Handle.e_u_cmd == LogcM_EM42_A_DECLINE)
+                {
+                    printf("{\"Dvc\":\"SI\",\"Res\":\"ADown\",\"State\":\"ERR\"}");
+                }
+                else if(VsLogcM_h_Handle.e_u_cmd == LogcM_EM42_A_RISE)
+                {
+                    printf("{\"Dvc\":\"SI\",\"Res\":\"AUp\",\"State\":\"ERR\"}");
+                }
+            }
+            else
+            {
+
+            }
+
+            break;
+        }
+    }
+    else if(VsLogcM_h_Handle.e_u_A_Action == 4)//一直转
+    {
+        ret = LogcM_Motor_A_turn();
+        switch(ret)
+        {
+        case 0:
+            break;
+        case 1:
+            VsLogcM_h_Handle.e_u_A_Action = 0;
+            break;
+        case 2:
+            VsLogcM_h_Handle.e_u_A_Action = 0;
+            break;
+        }
+    }
+    else if(VsLogcM_h_Handle.e_u_A_Action == 5)//停止
+    {
+        ret = LogcM_Motor_A_Stop();
+        switch(ret)
+        {
+        case 0:
+            break;
+        case 1:
+            VsLogcM_h_Handle.e_u_A_Action = 0;
+            break;
+        case 2:
+            VsLogcM_h_Handle.e_u_A_Action = 0;
+            break;
+        }
+    }
+}
+
+
+////28电机动作执行
+//void LogcM_MotorActionExecution(void)
+//{
+//    static uint8_t Step = 0;
+//    static uint32_t oldTmie=0;
+
+//    if(VsLogcM_h_Handle.e_u_A_Action == 0)//空闲
+//    {
+//        return ;
+//    }
+//    else if(VsLogcM_h_Handle.e_u_A_Action == 1)//下降
+//    {
+//        switch(Step)
+//        {
+//        case 0://发送指令获取脉冲值，进入下一步
+//            if(VsLogcM_h_Handle.e_u_A_Status == 2)//状态收收回时
+//            {
+//                VsLogcM_h_Handle.e_u_A_PulseSend = 1;//设置为获取下降前的脉冲标志
+//                VsLogcM_h_Handle.e_u_A_PulseFlag = 0;//重置脉冲获取标志
+//                LogcM_GetMotorPulse(LogcM_Dvc_A);//获取脉冲值
+//                Step = 1;
+//                oldTmie = HAL_GetTick();
+//            }
+//            else
+//            {
+////                printf("执行下降错误");
+//                Step = 0;
+//                VsLogcM_h_Handle.e_u_A_Action = 0;
+//            }
+//            break;
+//        case 1://获取到脉冲值，进入下一步
+//            if(VsLogcM_h_Handle.e_u_A_PulseFlag == 1)//已返回脉冲值
+//            {
+//                VsLogcM_h_Handle.e_u_A_PulseFlag = 0;
+//                Step = 2;
+//                VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//            }
+//            else//没有返回脉冲值
+//            {
+//                //获取脉冲超时
+//                if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+//                {
+//                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+//                        {
+//                            Step = 0;
+//                            ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+////                            printf("获取脉冲超时");
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                        }
+//                    }
+//                    else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+//                    {
+////                        printf("获取脉冲超时");
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+//                    }
+//                }
+//            }
+//            break;
+//        case 2://执行电机下降，进入下一步
+//            MoDrvM_EM42_Control_Accurate(LogcM_EM42_A_DECLINE,VsLogcM_h_UserHandle.e_dw_A_pulse,LogcM_Dvc_A,LogcM_EM_Sp);
+//            //设置电机下降计时
+//            LogcM_DescendingTiming(VsLogcM_h_Handle.e_w_A_pulseDelay * VsLogcM_h_UserHandle.e_dw_A_pulse);
+//            oldTmie = HAL_GetTick();
+//            Step = 3;
+//            break;
+//        case 3://判断电机执行下降是否成功，进入下一步
+//            if(VsLogcM_h_Handle.e_u_A_RetStatusFlag == 1)//电机有反馈状态
+//            {
+//                VsLogcM_h_Handle.e_u_A_RetStatusFlag = 0;//重置返回状态标志
+
+//                if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 1)//执行成功
+//                {
+//                    VsLogcM_h_Handle.e_u_A_Status = 0;//重置状态
+//                    VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+//                    VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                    Step = 4;
+//                }
+//                else if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 0)//执行失败
+//                {
+//                    if(VsLogcM_h_Handle.e_u_ErrorRetransmission == 1)//错误重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_ErrorRetransmissionCount < VsLogcM_h_Handle.e_u_ErrorRetransmissionNum)
+//                        {
+//                            Step = 2;//回到第零步
+//                            ++VsLogcM_h_Handle.e_u_ErrorRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+////                            printf("执行错误");
+//                        }
+//                    }
+//                    else
+//                    {
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+////                        printf("执行错误");
+//                    }
+//                }
+//            }
+//            else
+//            {
+//                //发送执行下降指令超时
+//                if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+//                {
+//                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+//                        {
+//                            Step = 2;
+//                            ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+////                            printf("执行超时");
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                        }
+//                    }
+//                    else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+//                    {
+////                        printf("执行超时");
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+//                    }
+//                }
+//            }
+//            break;
+//        case 4://判断是否下降完成，发送指令获取脉冲
+//            if(VsLogcM_h_Handle.DescendingTiming == 0)//下降计时完成
+//            {
+//                VsLogcM_h_Handle.e_u_A_PulseFlag = 0;
+//                VsLogcM_h_Handle.e_u_A_PulseSend = 2;//设置为获取下降后的脉冲标志
+//                LogcM_GetMotorPulse(LogcM_Dvc_A);
+//                oldTmie = HAL_GetTick();
+//                Step = 5;
+//            }
+//            break;
+//        case 5://判断运行脉冲是否和发送脉冲相等
+//            if(VsLogcM_h_Handle.e_u_A_PulseFlag == 1)//获取到脉冲值
+//            {
+//                //执行后的脉冲值减去执行前的脉冲值
+//                int32_t temp_pulse = VsLogcM_h_Handle.e_dw_AfterPulse - VsLogcM_h_Handle.e_dw_AgoPulse;
+
+//                if(VsLogcM_h_UserHandle.e_dw_A_pulse == labs(temp_pulse))
+//                {   //表示下降动作执行完成
+//                    VsLogcM_h_Handle.e_u_A_Status = 1;
+//                }
+//                else
+//                {
+//                    VsLogcM_h_Handle.e_u_A_Status = 0;//执行错误
+//                }
+//                VsLogcM_h_Handle.e_u_A_PulseFlag = 0;
+//                VsLogcM_h_Handle.e_u_A_PulseSend = 0;
+//                Step = 0;
+//                VsLogcM_h_Handle.e_u_A_Action = 0;
+//                VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//            }
+//            else
+//            {
+//                //判断获取脉冲超时
+//                if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)//获取脉冲超时
+//                {
+//                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+//                        {
+//                            Step = 4;
+//                            ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+////                            printf("获取脉冲超时");
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                        }
+//                    }
+//                    else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+//                    {
+////                        printf("获取脉冲超时");
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+//                    }
+//                }
+//            }
+//            break;
+//        }
+//    }
+//    else if(VsLogcM_h_Handle.e_u_A_Action == 2)//动作为收回
+//    {
+//        switch(Step)
+//        {
+//        case 0:
+//            if(VsLogcM_h_Handle.e_u_A_Status != 2)
+//            {
+//                MoDrvM_EM42_Control_SpFR(LogcM_EM42_A_RISE,LogcM_Dvc_A,LogcM_EM_Sp);
+//                Step = 1;
+//                oldTmie = HAL_GetTick();//记录指令执行开始时间
+//            }
+//            else
+//            {
+////                printf("已经收回");
+//                Step = 0;
+//                VsLogcM_h_Handle.e_u_A_Action = 0;
+//            }
+//            break;
+//        case 1://判断指令是否执行成功
+//            if(VsLogcM_h_Handle.e_u_A_RetStatusFlag == 1)//电机有反馈状态
+//            {
+//                VsLogcM_h_Handle.e_u_A_RetStatusFlag = 0;//重置返回状态标志
+
+//                if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 1)//执行成功
+//                {
+//                    oldTmie = HAL_GetTick();//记录收回开始时间
+//                    VsLogcM_h_Handle.e_u_A_Status = 0;//重置状态
+//                    Step = 2;
+//                }
+//                else if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 0)//执行失败
+//                {
+//                    if(VsLogcM_h_Handle.e_u_ErrorRetransmission == 1)//错误重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_ErrorRetransmissionCount < VsLogcM_h_Handle.e_u_ErrorRetransmissionNum)
+//                        {
+//                            Step = 0;//回到第零步
+//                            ++VsLogcM_h_Handle.e_u_ErrorRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+////                            printf("执行收回错误");
+//                        }
+//                    }
+//                    else
+//                    {
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+////                        printf("执行收回错误");
+//                    }
+//                }
+//            }
+//            else
+//            {
+//                //执行指令超时
+//                if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+//                {
+//                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+//                        {
+//                            Step = 0;
+//                            ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+////                            printf("执行电机收回指令，反馈超时");
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                        }
+//                    }
+//                    else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+//                    {
+////                        printf("执行电机收回指令，反馈超时");
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+//                    }
+//                }
+//            }
+//            break;
+//        case 2://判断是否收回
+//            if(VsLogcM_h_Handle.e_u_A_Status == 2)//已收回
+//            {
+//                MoDrvM_EM42_Control_Stop(LogcM_Dvc_A);//停止电机
+//                Step = 3;
+//                oldTmie = HAL_GetTick();
+//            }
+//            else//没有收回
+//            {
+//                //收回超时
+//                if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRiseTimeOut)
+//                {
+//                    MoDrvM_EM42_Control_Stop(LogcM_Dvc_A);//停止电机
+//                    Step = 3;
+//                    oldTmie = HAL_GetTick();
+//                }
+//            }
+//            break;
+//        case 3://执行电机停止
+//            if(VsLogcM_h_Handle.e_u_A_RetStatusFlag == 1)//电机有反馈状态
+//            {
+//                VsLogcM_h_Handle.e_u_A_RetStatusFlag = 0;//重置反馈状态标志
+
+//                if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 1)//执行成功
+//                {
+//                    Step = 0;
+//                    VsLogcM_h_Handle.e_u_A_Action = 0;
+//                    VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+//                    VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                    //记录移动的脉冲数
+//                    VsLogcM_h_Handle.e_dw_RecordPulse = 0;
+////                    printf("电机收回完成");
+//                }
+//                else if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 0)//执行失败
+//                {
+//                    if(VsLogcM_h_Handle.e_u_ErrorRetransmission == 1)//错误重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_ErrorRetransmissionCount < VsLogcM_h_Handle.e_u_ErrorRetransmissionNum)
+//                        {
+//                            Step = 2;
+//                            ++VsLogcM_h_Handle.e_u_ErrorRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+////                            printf("执行停止错误");
+//                        }
+//                    }
+//                    else
+//                    {
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+////                        printf("执行停止错误");
+//                    }
+//                }
+//            }
+//            else//电机没有反馈
+//            {
+//                //执行指令超时
+//                if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+//                {
+//                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+//                        {
+//                            Step = 2;
+//                            ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+////                            printf("执行电机停止超时");
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                        }
+//                    }
+//                    else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+//                    {
+////                        printf("执行电机停止超时");
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+//                    }
+//                }
+//            }
+//            break;
+//        }
+//    }
+//    else if(VsLogcM_h_Handle.e_u_A_Action == 3)//精准控制
+//    {
+//        switch(Step)
+//        {
+//        case 0:
+//            MoDrvM_EM42_Control_Accurate(VsLogcM_h_Handle.e_u_cmd,VsLogcM_h_Handle.e_dw_A_pulse,LogcM_Dvc_A,LogcM_EM_Sp);
+//            Step = 1;
+//            break;
+//        case 1:
+//            if(VsLogcM_h_Handle.e_u_A_RetStatusFlag == 1)//电机有反馈状态
+//            {
+//                VsLogcM_h_Handle.e_u_A_RetStatusFlag = 0;//重置反馈状态标志
+
+//                if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 1)//执行成功
+//                {
+//                    Step = 0;
+//                    VsLogcM_h_Handle.e_u_A_Action = 0;
+//                    VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+//                    VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                    if(VsLogcM_h_Handle.e_u_cmd == 1)
+//                    {
+//                        //记录移动的脉冲数
+//                        VsLogcM_h_Handle.e_dw_RecordPulse -= VsLogcM_h_Handle.e_dw_A_pulse;
+//                    }
+//                    else if(VsLogcM_h_Handle.e_u_cmd == 2)
+//                    {
+//                        //记录移动的脉冲数
+//                        VsLogcM_h_Handle.e_dw_RecordPulse += VsLogcM_h_Handle.e_dw_A_pulse;
+//                    }
+////                    printf("命令执行成功");
+//                }
+//                else if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 0)//执行失败
+//                {
+//                    if(VsLogcM_h_Handle.e_u_ErrorRetransmission == 1)//错误重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_ErrorRetransmissionCount < VsLogcM_h_Handle.e_u_ErrorRetransmissionNum)
+//                        {
+//                            Step = 0;
+//                            ++VsLogcM_h_Handle.e_u_ErrorRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+////                            printf("命令执行错误");
+//                        }
+//                    }
+//                    else
+//                    {
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+////                        printf("命令执行错误");
+//                    }
+//                }
+//            }
+//            else//电机没有反馈
+//            {
+//                //执行指令超时
+//                if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+//                {
+//                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+//                        {
+//                            Step = 2;
+//                            ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+////                            printf("执行命令超时");
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                        }
+//                    }
+//                    else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+//                    {
+////                        printf("执行命令超时");
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+//                    }
+//                }
+//            }
+//            break;
+
+//        }
+//    }
+//    else if(VsLogcM_h_Handle.e_u_A_Action == 4)//一直转
+//    {
+//        switch(Step)
+//        {
+//        case 0:
+//            MoDrvM_EM42_Control_SpFR(VsLogcM_h_Handle.e_u_cmd,LogcM_Dvc_A,LogcM_EM_Sp);
+//            Step = 1;
+//            break;
+//        case 1:
+//            if(VsLogcM_h_Handle.e_u_A_RetStatusFlag == 1)//电机有反馈状态
+//            {
+//                VsLogcM_h_Handle.e_u_A_RetStatusFlag = 0;//重置反馈状态标志
+
+//                if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 1)//执行成功
+//                {
+//                    Step = 0;
+//                    VsLogcM_h_Handle.e_u_A_Action = 0;
+//                    VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+//                    VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+////                    printf("命令执行成功");
+//                }
+//                else if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 0)//执行失败
+//                {
+//                    if(VsLogcM_h_Handle.e_u_ErrorRetransmission == 1)//错误重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_ErrorRetransmissionCount < VsLogcM_h_Handle.e_u_ErrorRetransmissionNum)
+//                        {
+//                            Step = 0;
+//                            ++VsLogcM_h_Handle.e_u_ErrorRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+////                            printf("命令执行错误");
+//                        }
+//                    }
+//                    else
+//                    {
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+////                        printf("命令执行错误");
+//                    }
+//                }
+//            }
+//            else//电机没有反馈
+//            {
+//                //执行指令超时
+//                if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+//                {
+//                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+//                        {
+//                            Step = 2;
+//                            ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+////                            printf("执行命令超时");
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                        }
+//                    }
+//                    else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+//                    {
+////                        printf("执行命令超时");
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+//                    }
+//                }
+//            }
+//            break;
+
+//        }
+
+//    }
+//    else if(VsLogcM_h_Handle.e_u_A_Action == 5)//停止
+//    {
+//        switch(Step)
+//        {
+//        case 0:
+//            MoDrvM_EM42_Control_Stop(LogcM_Dvc_A);
+//            Step = 1;
+//            break;
+//        case 1:
+//            if(VsLogcM_h_Handle.e_u_A_RetStatusFlag == 1)//电机有反馈状态
+//            {
+//                VsLogcM_h_Handle.e_u_A_RetStatusFlag = 0;//重置反馈状态标志
+
+//                if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 1)//执行成功
+//                {
+//                    Step = 0;
+//                    VsLogcM_h_Handle.e_u_A_Action = 0;
+//                    VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+//                    VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+////                    printf("命令执行成功");
+//                }
+//                else if(VsLogcM_h_Handle.e_u_MotorExecutionStatus == 0)//执行失败
+//                {
+//                    if(VsLogcM_h_Handle.e_u_ErrorRetransmission == 1)//错误重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_ErrorRetransmissionCount < VsLogcM_h_Handle.e_u_ErrorRetransmissionNum)
+//                        {
+//                            Step = 0;
+//                            ++VsLogcM_h_Handle.e_u_ErrorRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_ErrorRetransmissionCount = 0;//重置计数
+////                            printf("命令执行错误");
+//                        }
+//                    }
+//                    else
+//                    {
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+////                        printf("命令执行错误");
+//                    }
+//                }
+//            }
+//            else//电机没有反馈
+//            {
+//                //执行指令超时
+//                if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_dw_MotorRetTimeOut)
+//                {
+//                    if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 1)//超时重发
+//                    {
+//                        if(VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount < VsLogcM_h_Handle.e_u_TimeoutRetransmissionNum)
+//                        {
+//                            Step = 2;
+//                            ++VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount;
+//                        }
+//                        else//重发次数用完
+//                        {
+////                            printf("执行命令超时");
+//                            Step = 0;
+//                            VsLogcM_h_Handle.e_u_A_Action = 0;
+//                            VsLogcM_h_Handle.e_u_TimeoutRetransmissionCount = 0;
+//                        }
+//                    }
+//                    else if(VsLogcM_h_Handle.e_u_TimeoutRetransmission == 0)//不重发
+//                    {
+////                        printf("执行命令超时");
+//                        Step = 0;
+//                        VsLogcM_h_Handle.e_u_A_Action = 0;
+//                    }
+//                }
+//            }
+//            break;
+//        }
+//    }
+//}
+
+
+/*******************************************************************************
+*Name :            MoDrvM_Motor_C_FRONT
+*Syntax :          uint8_t MoDrvM_Motor_C_FRONT(void)
+*Parameters(in) :
+*Parameters(out) : 无
+*Return value :    0-正常、1完成、2错误
+*Description :     电机C 前移
+********************************************************************************/
+uint8_t MoDrvM_Motor_C_FRONT(void)
+{
+    static uint8_t step=0;
+    uint8_t ret=0;
+    switch(step)
+    {
+    case 0:
+        if(VsLogcM_h_Handle.e_u_C_Status == 2)//位置是收回
+        {
+            VsLogcM_h_Handle.e_u_C_Status = 0;
+            MoDrvM_Motor1_Drive(LogcM_EM42_C_FRONT);//执行电机前移
+            VsLogcM_h_Handle.e_dw_C_Count = VsLogcM_h_Handle.e_dw_C_Time;//点击前移计时
+            step=1;
+        }
+        else
+        {
+            ret=2;
+            step=0;
+        }
+        break;
+    case 1:
+        if(VsLogcM_h_Handle.e_dw_C_Count == 0)//电机前移时间到
+        {
+            if(VsLogcM_h_Handle.e_u_C_Status == 2)//位置是收回；电机没有移动
+            {
+                MoDrvM_Motor1_Drive(LogcM_EM42_C_STOP);//执行电机停止
+                ret=2;
+                step=0;
+            }
+            else
+            {
+                MoDrvM_Motor1_Drive(LogcM_EM42_C_STOP);//执行电机停止
+                VsLogcM_h_Handle.e_u_C_Status = 1;
+                step=0;
+                ret=1;
+            }
+        }
+        break;
+    }
+    return ret;
+}
+
+
+
+/*******************************************************************************
+*Name :            LogcM_Motor_C_BACK
+*Syntax :          uint8_t LogcM_Motor_C_BACK(void)
+*Parameters(in) :
+*Parameters(out) : 无
+*Return value :    0-正常、1完成、2错误
+*Description :     电机C 收回
+********************************************************************************/
+uint8_t LogcM_Motor_C_BACK(void)
+{
+    static uint8_t step=0;
+    static uint32_t oldTmie=0;
+    uint8_t ret=0;
+    switch(step)
+    {
+    case 0:
+        if(VsLogcM_h_Handle.e_u_C_Status != 2 && VsLogcM_h_Handle.e_u_IsBattery == 1)//位置不是收回
+        {
+            VsLogcM_h_Handle.e_u_C_Status = 0;
+            MoDrvM_Motor1_Drive(LogcM_EM42_C_BACK);//执行电机收回
+            oldTmie = HAL_GetTick();
+            step=1;
+        }
+        else
+        {
+            ret=2;
+            step=0;
+        }
+        break;
+    case 1:
+        if(VsLogcM_h_Handle.e_u_C_Status == 2)//位置是收回
+        {
+            MoDrvM_Motor1_Drive(LogcM_EM42_C_STOP);//执行电机停止
+            step=0;
+            ret=1;
+        }
+        else
+        {
+            if(HAL_GetTick() - oldTmie >= VsLogcM_h_Handle.e_wd_C_OutTime)
+            {
+                MoDrvM_Motor1_Drive(LogcM_EM42_C_STOP);//执行电机停止
+                step=0;
+                ret=2;
+            }
+        }
+        break;
+    }
+    return ret;
+}
+
+
+
+//设置电机C状态，
+//电机状态为0时才能设置，
+//返回 0错误,1正确
+uint8_t LogcM_SetMotor_C_Action(uint8_t Action)
+{
+    if(VsLogcM_h_Handle.e_u_C_Action == 0)
+    {
+        VsLogcM_h_Handle.e_u_C_Action = Action;
+        return 1;
+    }
+    return 0;
+}
+
+
+
+
+
+/*******************************************************************************
+*Name :            LogcM_Motor_C_Control
+*Syntax :          uint8_t LogcM_Motor_C_Control(void)
+*Parameters(in) :
+*Parameters(out) : 无
+*Return value :    0-正常、1完成、2错误
+*Description :     电机C 控制
+********************************************************************************/
+void LogcM_Motor_C_Control(void)
+{
+    uint8_t ret=0;
+    if(VsLogcM_h_Handle.e_u_C_Action == 2)
+    {
+        ret = LogcM_Motor_C_BACK();
+        switch(ret)
+        {
+        case 0:
+            break;
+        case 1:
+            if(VsLogcM_h_Handle.e_u_CalibrationFlag == 1)
+            {
+                VsLogcM_h_Handle.e_u_CalibrationFlag = 0;
+            }
+            else
+            {
+printf("{\"Dvc\":\"Slave\",\"Res\":\"Back\",\"Run\":\"OK\"}");
+            }
+            
+            VsLogcM_h_Handle.e_u_C_Action = 0;
+            break;
+        case 2:
+            if(VsLogcM_h_Handle.e_u_CalibrationFlag == 1)
+            {
+                VsLogcM_h_Handle.e_u_CalibrationFlag = 0;
+            }
+            else
+            {
+printf("{\"Dvc\":\"Slave\",\"Res\":\"Back\",\"Run\":\"ERR\"}");
+            }
+            
+            VsLogcM_h_Handle.e_u_C_Action = 0;
+            break;
+        }
+    }
+    else if(VsLogcM_h_Handle.e_u_C_Action == 1)
+    {
+        ret = MoDrvM_Motor_C_FRONT();
+        switch(ret)
+        {
+        case 0:
+            break;
+        case 1:
+            printf("{\"Dvc\":\"Slave\",\"Res\":\"Extend\",\"Run\":\"OK\"}");
+            VsLogcM_h_Handle.e_u_C_Action = 0;
+            break;
+        case 2:
+            printf("{\"Dvc\":\"Slave\",\"Res\":\"Extend\",\"Run\":\"ERR\"}");
+            VsLogcM_h_Handle.e_u_C_Action = 0;
+            break;
+        }
+    }
+}
+
+
+
+
+/*******************************************************************************
+*Name :            LogcM_dw_Save_UserData_Direct
+*Syntax :          uint32_t LogcM_dw_Save_UserData_Direct(void)
+*Parameters(in) :  无
+*Parameters(out) : 无
+*Return value :    0 保存成功，非零是错误码
+*Description :     保存用户数据
+********************************************************************************/
+uint32_t LogcM_dw_Save_UserData_Direct(void)
+{
+
+    uint32_t WriteDataSize = sizeof(VsLogcM_h_UserHandle);
+    uint8_t InData[WriteDataSize];
+
+    VsLogcM_h_UserHandle.e_u_Flag = 0x45;
+
+    memcpy(InData,&VsLogcM_h_UserHandle,WriteDataSize);//把要保存的数据放入 InData 数组
+
+    return pcM_FlashWrite_Bit8(LOGCM_SAVEHANDLE_SAVE_ADDRESS,InData,WriteDataSize);//保存数据
+}

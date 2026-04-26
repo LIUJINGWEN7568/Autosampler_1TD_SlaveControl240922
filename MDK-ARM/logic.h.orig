@@ -1,0 +1,253 @@
+
+#ifndef __LOGIC_H__
+#define __LOGIC_H__
+
+#include "main.h"
+
+#define LOGCM_SAVEHANDLE_SAVE_ADDRESS  0x0801D000 //逻辑模块保存用户数据句柄 保存地址
+
+#define LOGCM_BOOT_EXECUTION_SAVE_ADDRESS  0x0801E000 //逻辑模块保存开机执行句柄 保存地址
+
+
+#define LERUNTIMES_ALARM 	3			//报警时蜂鸣器执行次数
+#define LEKEEPOUTTIME			20		//传入蜂鸣器保持时间
+#define LESTOPTIME				20		//传入蜂鸣器停止保持时间
+
+
+#define IN_VOLTAGE_MAX				36.0f		//外部输入电压V最大值
+#define IN_VOLTAGE_MIN				9.5f		//外部输入电压V最小值
+
+
+//A轴电机
+#define LogcM_EM42_A_DECLINE 		MoDrvM_EM42_ZZ		//下降
+#define LogcM_EM42_A_RISE				MoDrvM_EM42_FZ		//收回，【需要测试】
+
+//B轴电机
+#define LogcM_EM42_B_DECLINE		MoDrvM_EM42_FZ		//下降，【需要测试】
+#define LogcM_EM42_B_RISE				MoDrvM_EM42_ZZ		//收回，【需要测试】
+
+//C轴电机
+#define LogcM_EM42_C_FRONT 			MoDrvM_EMDC_FZ		//前移，【需要测试】
+#define LogcM_EM42_C_BACK		 		MoDrvM_EMDC_ZZ		//收回，【需要测试】
+#define LogcM_EM42_C_STOP		 		MoDrvM_EMDC_TZ		//停止
+
+
+#define LogcM_EM_Sp			5		//电机转速
+
+#define LogcM_Dvc_A				(0xe0+1)			//A轴电机设备号
+#define LogcM_Dvc_B				(0xe0+2)			//B轴电机设备号
+#define LogcM_Dvc_C				(0xe0+3)			//C轴电机设备号
+
+
+
+//UART_HandleTypeDef 结构变量名【自行配置】
+//红外使用的串口
+#define Irda_Huart &hirda2
+
+//UART_HandleTypeDef 结构变量名【自行配置】
+//电机使用的串口
+#define Uart3_Huart &huart3
+
+
+
+
+
+/*
+逻辑模块用户存储句柄结构
+*/
+typedef struct
+{
+	uint8_t e_u_Flag;//保存标志，存储过数据默认0x45，非0x45没存储;
+	uint8_t e_u_SaveFlag_A_pulse :1;//1已存储，0为存储
+
+	
+	uint32_t e_dw_A_pulse;//A轴标定的脉冲值
+
+}TsLogcM_h_UserHandle;
+
+
+
+
+
+
+/*
+逻辑模块句柄结构
+
+*/
+typedef struct
+{
+    int test_flag;//测试标志
+
+    uint8_t e_u_State_CH1 :1;//状态，0、1
+    uint8_t e_u_State_CH2 :1;
+    uint8_t e_u_State_CH3 :1;
+    uint8_t e_u_State_CH4 :1;
+
+
+    uint8_t e_u_State_ON_OFF :1;//开关机状态，0-开机、1-关机
+    uint32_t e_dw_Timing_ON_OFF :1;//开关机计时
+
+
+    float e_dw_BatteryVoltage;//电池电压
+
+    uint8_t e_u_Valve1Status :1;//阴极排液阀     0：表示闭合      1表示开阀
+    uint8_t e_u_Valve2Status :1;//阳极排液阀     0：表示闭合      1表示开阀
+	
+    /*------------------------------------------------------------------电机控制相关*/
+    uint8_t e_u_RunStatus :1;//电机运行状态，0-停止、1正在运行
+	
+	uint32_t e_dw_A_pulse;//转动的脉冲
+    uint8_t e_u_Sp;//转动速度
+		
+    uint8_t e_u_cmd;//电机执行命令，0-空闲、1上升、2下降、3停止
+
+	uint32_t e_dw_RecordPulse;//记录移动的脉冲数
+
+
+    uint8_t e_u_A_UPStatus :2;//上传的A轴状态，0-空闲、1降下、2收回、3错误
+    uint8_t e_u_A_Status :2;//A轴状态，0-空闲、1降下、2收回、3错误
+    uint8_t e_u_A_Action :3;//A轴动作，0-空闲、1降下、2收回、3精准控制、4一直转、5停止
+    uint32_t DescendingTiming;//电机下降计时
+    uint8_t e_u_MotorExecutionStatus;//电机指令执行状态，0失败，1成功
+    uint8_t e_u_A_RetStatusFlag :1;//返回状态标志，0-没有返回，1-状态返回
+    uint8_t e_u_TimeoutRetransmission :1;//超时重发，0-不重发，1-重发
+    uint8_t e_u_TimeoutRetransmissionNum;//超时重发次数
+    uint8_t e_u_TimeoutRetransmissionCount;//超时重发计数
+
+    uint8_t e_u_ErrorRetransmission :1;//错误重发，0-不重发，1-重发
+    uint32_t e_u_ErrorRetransmissionNum;//错误重发次数
+    uint32_t e_u_ErrorRetransmissionCount;//错误重发计数
+
+    uint32_t  e_dw_MotorRetTimeOut;//电机反馈超时时长，毫秒
+    uint32_t  e_dw_MotorRiseTimeOut;//电机上升(收回)超时时长，毫秒
+    float e_w_A_pulseDelay;//电机下降，每个脉冲的执行时间，毫秒
+    uint8_t e_u_A_PulseSend :2;//获取脉冲的发送次数
+    int32_t e_dw_AgoPulse;//电机下降前脉冲
+    int32_t e_dw_AfterPulse;//电机下降后脉冲
+    uint8_t e_u_A_PulseFlag :1;//获取到脉冲值标志，0-没有获取，1-获取到脉冲
+
+//C轴电机相关
+    uint8_t e_u_C_Status :2;//C轴当前状态，0-空闲、1前移、2收回、3错误
+    uint8_t e_u_C_Action :2;//C轴动作，0-空闲、1前移、2收回
+    uint32_t e_dw_C_Time;//C轴前移时长,毫秒，计时完则判定为到达前移点
+    uint32_t e_dw_C_Count;//C轴前移计时,毫秒，计时完则判定为到达前移点
+    uint32_t e_wd_C_OutTime;//超时时长
+    /*------------------------------------------------------------------标定相关*/
+
+
+    /*------------------------------------------------------------------接收数据相关*/
+    /* 电机数据接收相关 */
+    uint8_t e_u_EM_RxFlag :1;//接收数据完成标志，0没有接收完、1接收完
+    uint8_t e_u_EM_RxBuff[64];//接收数据空间
+    uint32_t e_wd_EM_RxDtaSize;//接收数据长度
+
+
+    /* 红外数据接收相关 */
+    uint8_t e_u_Irda_RxFlag :1;//接收数据完成标志，0没有接收完、1接收完
+    uint8_t e_u_Irda_RxBuff[256];//接收数据空间
+    uint32_t e_wd_Irda_RxDtaSize;//接收数据长度
+
+} TsLogcM_h_Handle;
+
+
+
+
+
+
+
+
+
+//逻辑模块句柄
+extern TsLogcM_h_Handle VsLogcM_h_Handle;
+
+
+extern TsLogcM_h_UserHandle VsLogcM_h_UserHandle;//用户数据结构句柄
+
+
+
+
+//逻辑模块初始化
+void LogcM_Init(void);
+
+
+
+/*------------------------------------------------------------------其他控制*/
+//阴极室排液阀 valve：1
+//阳极室排液阀 valve：2
+//注液阀控制，Control：0-注射、1-停止，valve：1-阀1泵1、2-阀2泵2
+uint8_t LogcM_ValveControl(uint8_t Control,uint8_t valve);
+
+//开关机控制，Control：0-关机、1-开机
+void LogcM_ON_OFFControl(uint8_t Control);
+
+//关机处理
+void LogcM_ShutdownDeal(void);
+
+
+
+/*------------------------------------------------------------------电机控制相关*/
+
+//计时运行，A轴下降计时，放在1ms定时器回调里
+void LogcM_DescendingTimingRun(void);
+//设置下降计时，A轴电机下降时的计时，计时完就是下降动作执行完成
+void LogcM_DescendingTiming(uint32_t time);
+
+//设置电机A状态，电机状态为0时才能设置，返回 0设置错误,1设置正确
+uint8_t LogcM_SetMotorActionExecution(uint8_t Action);
+//28电机动作执行
+void LogcM_MotorActionExecution(void);
+
+//设置电机C状态，电机状态为0时才能设置，返回 0设置错误,1设置正确
+uint8_t LogcM_SetMotor_C_Action(uint8_t Action);
+//C轴电机控制
+void LogcM_Motor_C_Control(void);
+
+/*------------------------------------------------------------------状态获取*/
+//得到所有状态
+void LogcM_GetAllStates(void);
+
+
+
+/*------------------------------------------------------------------显示处理*/
+//显示处理
+void LogcM_Display_Deal(void);
+//显示主界面
+void DisplayM_MainUI(uint8_t LeDisplayM_u_IsD);
+
+
+
+/*------------------------------------------------------------------接收数据处理*/
+//接收数据处理
+void LogcM_RxData_Deal(void);
+
+/*接收电机返回数据处理*/
+void LogcM_EM_Data_Deal(uint8_t* data,uint32_t size);
+
+//接收红外返回数据处理
+void LogcM_Irda_Data_Deal(uint8_t* data,uint32_t size);
+
+
+
+
+
+
+
+/*------------------------------------------------------------------数据保存*/
+//保存LogcM保存的数据
+uint32_t LogcM_dw_Save_UserData_Direct(void);
+
+
+
+
+
+
+/*------------------------------------------------------------------串口中断回调*/
+
+//红外接收中断回调函数，称重模块和电机模块A、C轴
+void LogcM_IrdaRxITCallback(void);
+
+//电机接收中断回调函数，B轴电机
+void LogcM_EMRxITCallback(void);
+
+#endif
+

@@ -1,0 +1,326 @@
+/***********************************************************************
+*Copyright(C),2019-2023,TTT
+*Filename :            em_drive.c
+*Author   :            古 月
+*Created Date :        02/15/2023
+Abstract :             42电机驱动控制模块
+History :
+V1.0.0 :Initial(by ZY , 02/15/2023)
+***********************************************************************/
+#include "em_drive.h"
+
+
+
+#if DongLiKongZhi_KG_
+
+#include "pc_timer.h"
+
+
+
+PC_TimerM_h_Handle DLKZ_Handle;
+
+/*******************************************************************************
+*Name :            DongLiKongZhi
+*Syntax :          void DongLiKongZhi(uint8_t kongzhi)
+*Parameters(in) :
+*                  kongzhi:1开启，0关闭
+*Parameters(out) : 无
+*Return value :    无
+*Description :     动力控制开关
+********************************************************************************/
+void DongLiKongZhi(uint8_t kongzhi)
+{
+	if(kongzhi == 0)
+	{
+	HAL_GPIO_WritePin(PC_GPIO_Port, PC_Pin, GPIO_PIN_RESET);//动力控制
+	}
+	else
+	{
+		pc_timer_start(&DLKZ_Handle);
+	HAL_GPIO_WritePin(PC_GPIO_Port, PC_Pin, GPIO_PIN_SET);//动力控制
+	}
+}
+
+
+void DongLiKongZhi_GuanBi(void)
+{
+DongLiKongZhi(0);
+}
+
+#else
+void DongLiKongZhi(uint8_t kongzhi)
+{
+
+}
+
+
+
+
+#endif
+
+
+
+void MoDrvM_init(void)
+{
+	
+	
+
+#if DongLiKongZhi_KG_
+	DLKZ_Handle.e_dw_Timing = 200;
+	DLKZ_Handle.func = DongLiKongZhi_GuanBi;
+pc_timer_init(&DLKZ_Handle);
+
+#endif
+
+
+}
+
+/*******************************************************************************
+*Name :            MoDrvM_sdw_EM42_SendData
+*Syntax :          int32_t MoDrvM_sdw_EM42_SendData(uint8_t *LpMoDrvM_u_TxData, uint16_t LeMoDrvM_w_TxSize)
+*Parameters(in) :
+*                  LpMoDrvM_u_TxData:要发送的数据
+*                  LeMoDrvM_w_TxSize:要发送的数据长度
+*Parameters(out) : 无
+*Return value :    状态
+*Description :     向42步进电机发送数据
+********************************************************************************/
+__weak int32_t MoDrvM_sdw_EM42_SendData(uint8_t *LpMoDrvM_u_TxData, uint16_t LeMoDrvM_w_TxSize)
+{
+    return 0;
+}
+
+
+/*******************************************************************************
+*Name :            MoDrvM_sdw_EM42_Rece
+*Syntax :          int32_t MoDrvM_sdw_EM42_Rece(uint8_t *LpMoDrvM_u_RxBuff, uint16_t LeMoDrvM_w_RxSize)
+*Parameters(in) :
+*                  LpMoDrvM_u_RxBuff:接收数据存放的空间
+*                  LeMoDrvM_w_RxSize:要接收数据的长度
+*Parameters(out) : 无
+*Return value :    状态
+*Description :     接收42电机返回的数据
+********************************************************************************/
+__weak int32_t MoDrvM_sdw_EM42_Rece(uint8_t *LpMoDrvM_u_RxBuff, uint16_t LeMoDrvM_w_RxSize)
+{
+
+    return 0;
+}
+
+
+/*******************************************************************************
+*Name :            MoDrvM_EM42_Control_Accurate
+*Syntax :          void MoDrvM_EM42_Control_Accurate(uint8_t LeMoDrvM_u_Status,uint32_t LeMoDrvM_dw_pulse,uint8_t LeMoDrvM_u_Dvc,uint8_t LeMoDrvM_u_Sp)
+*Parameters(in) :
+*                  LeMoDrvM_u_Status : 0 正转，1 反转
+*                  LeMoDrvM_dw_pulse : 脉冲值
+*                  LeMoDrvM_u_Dvc :    电机号
+*                  LeMoDrvM_u_Sp :     转速(最大127)
+*Parameters(out) : 无
+*Return value :    无
+*Description :     控制42步进电机,精准控制
+********************************************************************************/
+void MoDrvM_EM42_Control_Accurate(uint8_t LeMoDrvM_u_Status,uint32_t LeMoDrvM_dw_pulse,uint8_t LeMoDrvM_u_Dvc,uint8_t LeMoDrvM_u_Sp)
+{
+    uint8_t cmd[8];                                                    //42电机指令组合数组
+    cmd[0] = LeMoDrvM_u_Dvc;                                    //电机号
+    cmd[1] = 0xfd;                                                     //固定指令
+
+    if(LeMoDrvM_u_Status == 0)cmd[2] = LeMoDrvM_u_Sp;                  //正转和速度组合
+    else if(LeMoDrvM_u_Status == 1)cmd[2] = LeMoDrvM_u_Sp | 0x80;      //反转和速度组合
+
+    cmd[3] = (LeMoDrvM_dw_pulse>>24) & 0xFF;                           //脉冲值
+    cmd[4] = (LeMoDrvM_dw_pulse>>16) & 0xFF;                           //脉冲值
+    cmd[5] = (LeMoDrvM_dw_pulse>>8) & 0xFF;                            //脉冲值
+    cmd[6] = LeMoDrvM_dw_pulse & 0xFF;                                  //脉冲值
+
+    cmd[7] = MoDrvM_EM42_tCHK(cmd,sizeof(cmd)-1);       //计算校验位
+
+    MoDrvM_sdw_EM42_SendData(cmd, sizeof(cmd));
+}
+
+
+
+/*******************************************************************************
+*Name :            MoDrvM_EM42_Control_SpFR
+*Syntax :          void MoDrvM_EM42_Control_SpFR(uint8_t LeMoDrvM_u_Status,uint8_t LeMoDrvM_u_Dvc,uint8_t LeMoDrvM_u_Sp)
+*Parameters(in) :
+*                  LeMoDrvM_u_Status : 0 正转，1 反转
+*                  LeMoDrvM_u_Dvc :    电机号
+*                  LeMoDrvM_u_Sp :     转速(最大127)
+*Parameters(out) : 无
+*Return value :    无
+*Description :     42步进电机使用指定的速度正转和反转
+********************************************************************************/
+void MoDrvM_EM42_Control_SpFR(uint8_t LeMoDrvM_u_Status,uint8_t LeMoDrvM_u_Dvc,uint8_t LeMoDrvM_u_Sp)
+{
+    uint8_t cmd[4];                                                    //42电机指令组合数组
+    cmd[0] = LeMoDrvM_u_Dvc;                                    //组合设备号
+    cmd[1] = 0xf6;                                                     //固定命令,正反转和速度设置
+    if(LeMoDrvM_u_Sp>127)LeMoDrvM_u_Sp = 127;                          //电机速度最大为127
+
+    if(LeMoDrvM_u_Status == 0)cmd[2] = LeMoDrvM_u_Sp;                  //正反转和速度组合
+    else if(LeMoDrvM_u_Status == 1)cmd[2] = LeMoDrvM_u_Sp | 0x80;      //正反转和速度组合
+
+    cmd[3] = MoDrvM_EM42_tCHK(cmd,sizeof(cmd)-1);       //计算校验位
+
+    MoDrvM_sdw_EM42_SendData(cmd, sizeof(cmd));                                  //发送数据到电机
+}
+
+
+
+/*******************************************************************************
+*Name :            MoDrvM_EM42_Control_Stop
+*Syntax :          void MoDrvM_EM42_Control_Stop(uint8_t LeMoDrvM_u_Dvc)
+*Parameters(in) :
+*                  LeMoDrvM_u_Dvc :    电机号
+*Parameters(out) : 无
+*Return value :    无
+*Description :     控制42步进电机,停止
+********************************************************************************/
+void MoDrvM_EM42_Control_Stop(uint8_t LeMoDrvM_u_Dvc)
+{
+    uint8_t cmd[3];                                                    //42电机指令组合数组
+    cmd[0] = LeMoDrvM_u_Dvc;                                    //组合设备号
+    cmd[1] = 0xf7;                                                     //固定命令停止
+
+    cmd[2] = MoDrvM_EM42_tCHK(cmd,sizeof(cmd)-1);       //计算校验位
+
+    MoDrvM_sdw_EM42_SendData(cmd, sizeof(cmd));
+}
+
+
+
+/*******************************************************************************
+*Name :            MoDrvM_EM42_Get_Position
+*Syntax :          void MoDrvM_EM42_Get_Position(uint8_t LeMoDrvM_u_Dvc)
+*Parameters(in) :
+*                  LeMoDrvM_u_Dvc :电机号
+*Parameters(out) : 无
+*Return value :    无
+*Description :     42步进电机，返回当前霍尔位置
+********************************************************************************/
+int32_t MoDrvM_EM42_Get_Position(uint8_t LeMoDrvM_u_Dvc)
+{
+    uint8_t LpMoDrvM_u_RxBuff[6]= {0};
+    int32_t Position = 0;
+    int count=0;
+    uint8_t cmd[3] = {LeMoDrvM_u_Dvc,0x36};        //42电机指令组合数组
+
+    cmd[2] = MoDrvM_EM42_tCHK(cmd,sizeof(cmd)-1);       //计算校验位
+
+    MoDrvM_sdw_EM42_SendData(cmd, sizeof(cmd));                   //发送数据到电机
+
+    while(MoDrvM_sdw_EM42_Rece(LpMoDrvM_u_RxBuff, 6) != HAL_OK)
+    {
+        if(++count>3)return 0;
+        MoDrvM_sdw_EM42_SendData(cmd, sizeof(cmd));                 //发送数据到电机
+    }
+
+    Position |= (int32_t)LpMoDrvM_u_RxBuff[1] << 24;
+    Position |= (int32_t)LpMoDrvM_u_RxBuff[2] << 16;
+    Position |= (int32_t)LpMoDrvM_u_RxBuff[3] << 8;
+    Position |= (int32_t)LpMoDrvM_u_RxBuff[4];
+
+    return Position;
+}
+
+
+
+
+
+/*******************************************************************************
+*Name :            MoDrvM_EM42_tCHK
+*Syntax :          uint8_t MoDrvM_EM42_tCHK(uint8_t data,uint8_t size)
+*Parameters(in) :
+*                  data :要计算的数据
+*                  size :数据长度
+*Parameters(out) : 无
+*Return value :    返回校验值计算后的校验值
+*Description :     42步进电机，校验位计算
+********************************************************************************/
+uint8_t MoDrvM_EM42_tCHK(uint8_t *data,uint8_t size)
+{
+    int i;
+
+    uint8_t temp = 0;
+    for(i=0; i<size; i++)
+    {
+        temp += data[i];
+    }
+
+    return temp;
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+/*******************************************************************************
+*Name :            MoDrvM_Motor1_Drive
+*Syntax :          void MoDrvM_Motor1_Drive(uint8_t  LeMoDrvM_u_state)
+*Parameters(in) :
+*                  LeMoDrvM_u_state : 0停止 1正转 2反转
+*Parameters(out) : 无
+*Return value :    无
+*Description :     电机驱动1 处理
+********************************************************************************/
+void MoDrvM_Motor1_Drive(uint8_t  LeMoDrvM_u_state)
+{
+    switch (LeMoDrvM_u_state)
+    {
+    case MoDrvM_EMDC_TZ:
+    {
+
+			DongLiKongZhi(0);//动力控制
+        HAL_GPIO_WritePin(IN1_1_GPIO_Port, IN1_1_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(IN1_2_GPIO_Port, IN1_2_Pin, GPIO_PIN_RESET);
+    }
+    break;
+
+    case MoDrvM_EMDC_ZZ:
+    {
+			DongLiKongZhi(1);//动力控制
+
+        HAL_GPIO_WritePin(IN1_1_GPIO_Port, IN1_1_Pin, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(IN1_2_GPIO_Port, IN1_2_Pin, GPIO_PIN_RESET);
+    }
+    break;
+
+    case MoDrvM_EMDC_FZ:
+    {
+			DongLiKongZhi(1);//动力控制
+
+        HAL_GPIO_WritePin(IN1_1_GPIO_Port, IN1_1_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(IN1_2_GPIO_Port, IN1_2_Pin, GPIO_PIN_SET);
+    }
+    break;
+
+    case 3:
+    {
+				DongLiKongZhi(1);//动力控制
+        HAL_GPIO_WritePin(IN1_1_GPIO_Port, IN1_1_Pin, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(IN1_2_GPIO_Port, IN1_2_Pin, GPIO_PIN_SET);
+    }
+    break;
+
+    default :
+    {
+        DongLiKongZhi(0);//动力控制
+        HAL_GPIO_WritePin(IN1_1_GPIO_Port, IN1_1_Pin, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(IN1_2_GPIO_Port, IN1_2_Pin, GPIO_PIN_RESET);
+    }
+    break;
+    }
+}
+
+

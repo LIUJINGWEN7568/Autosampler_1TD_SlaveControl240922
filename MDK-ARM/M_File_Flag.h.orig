@@ -1,0 +1,243 @@
+/* *****************************************************************
+*Copyright (C), 2019-2023, TTT
+*Filename:          M_File_Flag.h
+*Author  :          ZY
+*Created Date :     15/02/2023
+*Abstract   :       处理全局参数
+*History :
+*V1.0.0   : Initial (by ZY，15/02/2023)
+***************************************************************** */
+#ifndef __M_FILE_FLAG_H__
+#define __M_FILE_FLAG_H__
+
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <ctype.h>
+#include <stdarg.h>
+#include <math.h>
+#include <inttypes.h>
+#include <stdarg.h>
+#include "main.h"
+
+#include "tim.h"
+#include "usart.h"
+#include "gpio.h"
+#include "rtc.h"
+#include "adc.h"
+/*------------------ 第三方库  ------------------------*/
+
+#include "cJSON.h"
+
+/*------------------ 自定义  ------------------------*/
+//#include "pc_flash.h"
+
+//#include "em_drive.h"
+#include "logic.h"
+//#include "LCD_TJC4827X343.h"
+//#include "em_drive.h"
+
+
+/************************ SYSTEM TIME TYPE STRUCT *****************************/
+
+
+
+//蜂鸣器开关
+#define _BEEP_FLAG_ 1
+
+#if _BEEP_FLAG_
+#include "M_File_Beep.h"
+
+//蜂鸣器使用的PWM定时器【自行配置】
+#define _BEEP_TIM_  &htim2
+
+//蜂鸣器使用的PWM定时器通道【自行配置】
+#define _BEEP_TIM_CH_  TIM_CHANNEL_1
+
+
+#endif 
+//----
+
+
+
+
+
+
+/*系统定时器调度标志*/
+
+typedef struct
+{
+    uint8_t e_u_system_1ms       :1;  //1毫秒标志
+    uint8_t e_u_system_10ms      :1;  //10毫秒标志
+    uint8_t e_u_system_200ms     :1;  //200毫秒标志
+    uint16_t e_w_system_500ms    :1;  //500毫秒标志
+
+} TsOtherM_h_bits;
+
+
+
+
+typedef struct
+{
+
+	/*板载2路ADC*/
+	 uint32_t e_dw_ADC_ConvertedValue[2];								 //adc接收类型	
+	 double   e_du_In_12V_Voltage;											 //输入12v电压
+	 double   e_du_IN_Current;													 //电流检测
+
+}TsUserM_Flag;
+
+
+extern TsOtherM_h_bits sys_tim;//系统调度句柄结构
+extern TsUserM_Flag TsUserM_h_Flag;
+extern RTC_DateTypeDef Nowdate;  //获取日期结构体
+extern RTC_TimeTypeDef Nowtime;  //获取时间结构体
+
+void FlagM_Init(void);
+//读取板载2路ADC的值
+void FlagM_AdcReadValue(void);
+
+
+
+
+
+
+
+//RS485Printf
+#define _RS485_FLAG_ 0
+#if _RS485_FLAG_
+#endif
+
+
+#if _RS485_FLAG_
+//485通信端口数据发出
+void UartM_485Printf(char *fmt,...);
+
+void UartM_SendData485(const uint8_t* data,uint32_t size);
+
+#endif
+/*---*/
+
+
+#endif
+
+
+
+#ifndef _IO_UART_H_
+#define _IO_UART_H_
+
+#include "main.h"
+#include "tim.h"
+#include "string.h"
+
+
+#define IO_UART_Rx_V1_FLAG 0	/*IO串口接收 开关*/
+#define IO_UART_Tx_V1_FLAG 0	/*IO串口发送 开关*/
+#define IO_UART_TEST_V1_FLAG 0	/*IO串口测试 开关*/
+
+
+//定义通信波特率
+#define BaudRate_57600							1200															//发送1个位所需要的时间
+
+//72M时钟，0分频模式下115200的接收装载值设置：622--636
+#define RxBaudRate_115200						628																//发送1个位所需要的时间
+
+
+
+
+#define IO_Uart_Length							512            										//模拟串口缓冲区长度
+extern uint32_t 										IO_UART_RxNum;             				//接收数据个数，需要手动清零
+extern uint8_t 											IO_UART_RxBuff[IO_Uart_Length];		//模拟串口缓冲区
+extern uint8_t 											IO_UART_RxOK;                   	//数据接收完成标志
+
+
+
+#define _IO_RX_TIM_Huart_ 					&htim4														//接收定时器
+#define _IO_RX_OutTime_TIM_Huart_ 	&htim3														//接收超时定时器
+
+
+
+
+
+
+/*串口发送*/
+#if (IO_UART_Tx_V1_FLAG == 1)
+
+
+#if (0)
+//72M时钟，0分频模式下
+//115200的发送延时值设置：
+#define TxBaudRate_115200	410		//发送1位数据所需要的时间
+//9600的发送延时值设置：
+//#define TxBaudRate_9600	6975		//发送1位数据所需要的时间
+#define TxBaudRate_9600	72*104		//发送1位数据所需要的时间
+
+
+#else
+
+//分频后 1M时钟模式下
+//9600的发送延时值设置：
+#define TxBaudRate_9600	104		//发送1位数据所需要的时间
+
+
+#endif
+
+
+
+enum 
+{
+    COM_START_BIT,//	0
+    COM_D0_BIT,
+    COM_D1_BIT,
+    COM_D2_BIT,
+    COM_D3_BIT,
+    COM_D4_BIT,
+    COM_D5_BIT,
+    COM_D6_BIT,
+    COM_D7_BIT,
+    COM_STOP_BIT,
+};
+
+
+
+//读取Rx脚
+#define IO_UART_RXD  HAL_GPIO_ReadPin(IO_UART_RX_GPIO_Port,IO_UART_RX_Pin)     //模拟串口RX端
+
+
+//设置Tx脚拉高拉低
+#define IO_UART_TXD(n)  if(n) HAL_GPIO_WritePin(IO_UART_TX_GPIO_Port, IO_UART_TX_Pin, GPIO_PIN_SET); \
+													else  HAL_GPIO_WritePin(IO_UART_TX_GPIO_Port, IO_UART_TX_Pin, GPIO_PIN_RESET);
+
+
+
+
+//IO串口发送字符串
+void  IO_UART_SendString(const char *String);
+
+//IO串口发送数据
+void  IO_UART_SendData(const char *Data,uint32_t size);
+
+
+
+
+
+#endif
+/*endif---IO_UART_Tx_V1_FLAG*/
+
+
+
+//IO串口初始化
+void IO_UART_init(void);
+
+//清除接收缓存
+void IO_UART_ClearRxBuff(void);
+
+//IO串口接收数据处理
+void IO_UART_RxDeal(void);
+
+
+#endif
+/*endif---_IO_UART_H_*/
+
+

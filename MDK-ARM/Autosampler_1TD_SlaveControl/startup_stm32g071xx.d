@@ -1,0 +1,1 @@
+autosampler_1td_slavecontrol\startup_stm32g071xx.o: startup_stm32g071xx.s

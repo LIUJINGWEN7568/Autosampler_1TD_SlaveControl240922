@@ -1,0 +1,10 @@
+autosampler_1td_slavecontrol\cjson.o: cJSON.c
+autosampler_1td_slavecontrol\cjson.o: H:\keil\Install\ARM\ARMCC\Bin\..\include\string.h
+autosampler_1td_slavecontrol\cjson.o: H:\keil\Install\ARM\ARMCC\Bin\..\include\stdio.h
+autosampler_1td_slavecontrol\cjson.o: H:\keil\Install\ARM\ARMCC\Bin\..\include\math.h
+autosampler_1td_slavecontrol\cjson.o: H:\keil\Install\ARM\ARMCC\Bin\..\include\stdlib.h
+autosampler_1td_slavecontrol\cjson.o: H:\keil\Install\ARM\ARMCC\Bin\..\include\limits.h
+autosampler_1td_slavecontrol\cjson.o: H:\keil\Install\ARM\ARMCC\Bin\..\include\ctype.h
+autosampler_1td_slavecontrol\cjson.o: H:\keil\Install\ARM\ARMCC\Bin\..\include\float.h
+autosampler_1td_slavecontrol\cjson.o: cJSON.h
+autosampler_1td_slavecontrol\cjson.o: H:\keil\Install\ARM\ARMCC\Bin\..\include\stddef.h
